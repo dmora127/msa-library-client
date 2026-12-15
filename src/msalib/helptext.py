@@ -371,15 +371,14 @@ def render(
         )
 
     visible = [p for p in flags if p.name != "version"] if command is root else flags
-    if visible or command is root:
-        heading("Flags")
-        rows = _flag_rows(visible)
-        if own_format:
-            rows += _format_rows(root)
-        rows.append((Text("  -h, --help"), "Show help for this command."))
-        if command is root:
-            rows.append((Text("      --version"), "Print the version."))
-        console.print(_two_columns(rows))
+    heading("Flags")
+    rows = _flag_rows(visible)
+    if own_format:
+        rows += _format_rows(root)
+    rows.append((Text("  -h, --help"), "Show help for this command."))
+    if command is root:
+        rows.append((Text("      --version"), "Print the version."))
+    console.print(_two_columns(rows))
 
     if brief:
         heading("Learn more")
