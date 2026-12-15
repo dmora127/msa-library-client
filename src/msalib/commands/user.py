@@ -8,7 +8,7 @@ from msalib.commands.entries import paged
 from msalib.output import short_hash, short_time
 from msalib.state import get_state
 
-app = typer.Typer(help="Your identity and your own contributions.", no_args_is_help=True)
+app = typer.Typer(help="Your identity and your own uploads.", no_args_is_help=True)
 
 
 @app.command("whoami")
@@ -28,7 +28,7 @@ def whoami(ctx: typer.Context) -> None:
                 "can upload": me.get("can_upload"),
                 "admin": me.get("is_admin"),
                 "similarity search": me.get("can_use_similarity_search"),
-                "contributions": ", ".join(f"{k}: {v}" for k, v in counts.items()) or "-",
+                "uploads": ", ".join(f"{k}: {v}" for k, v in counts.items()) or "-",
             }
         )
         enrollment = me.get("enrollment")
@@ -40,8 +40,9 @@ def whoami(ctx: typer.Context) -> None:
     state.reporter.result(me, render)
 
 
-@app.command("contributions")
-def contributions(
+@app.command("uploads")
+@app.command("contributions", hidden=True)  # the API's name for them, still accepted
+def uploads(
     ctx: typer.Context,
     limit: int = typer.Option(50, "--limit", "-n", min=1, help="How many uploads to show."),
     all_pages: bool = typer.Option(False, "--all", help="Show every upload."),

@@ -202,9 +202,9 @@ def test_lookup_respects_preferred_sources(library, run, objects, tmp_path):
     path.write_text(original)
     code, _, err = run(
         "af3", "lookup", "--input-json", path, "--work-dir", tmp_path,
-        "--preferred-sources", "OSG-Generated, GDM",
+        "--source", "OSG-Generated", "--source", "GDM",
     )  # fmt: skip
-    assert code == 0 and "none from the preferred sources" in err
+    assert code == 0 and "from the requested sources (available: Unvetted)" in err
     assert path.read_text() == original
 
 
@@ -255,7 +255,12 @@ def test_lookup_uses_cached_templates_when_asked(library, run, objects, tmp_path
     )  # fmt: skip
     path = tmp_path / "in.json"
     path.write_text(json.dumps(af3_input()))
-    assert run("af3", "lookup", "--input-json", path, "--work-dir", tmp_path, "--templates")[0] == 0
+    assert (
+        run(
+            "af3", "lookup", "--input-json", path, "--work-dir", tmp_path, "--artifact", "templates"
+        )[0]
+        == 0
+    )
     assert bodies(route)[0]["artifact_types"] == ["msa", "templates"]
     assert "artifact_types" not in bodies(route)[1]
     assert json.loads(path.read_text())["sequences"][0]["protein"]["templates"] == templates
@@ -292,7 +297,7 @@ def test_lookup_claims_what_it_missed(library, run, objects, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# af3 contribute
+# af3 upload
 # ---------------------------------------------------------------------------
 
 
@@ -324,7 +329,7 @@ def grant(n: int) -> httpx.Response:
     )  # fmt: skip
 
 
-def test_contribute_uploads_only_what_the_job_computed(library, run, objects, tmp_path):
+def test_upload_uploads_only_what_the_job_computed(library, run, objects, tmp_path):
     _, puts = objects
     inputs, outputs = job_dirs(tmp_path)
     api = library("new", token="t")
@@ -336,7 +341,7 @@ def test_contribute_uploads_only_what_the_job_computed(library, run, objects, tm
     )
     work = tmp_path / "w"
     code, out, _ = run(
-        "af3", "contribute", "--af-input-dir", inputs, "--af-output-dir", outputs,
+        "af3", "upload", "--af-input-dir", inputs, "--af-output-dir", outputs,
         "--db-version", "v1", "--requester", "me", "--work-dir", work, "--json",
     )  # fmt: skip
     assert code == 0
@@ -353,7 +358,7 @@ def test_contribute_uploads_only_what_the_job_computed(library, run, objects, tm
     assert list(work.iterdir()) == []
 
 
-def test_contribute_to_a_protein_only_library(library, run, objects, tmp_path):
+def test_upload_to_a_protein_only_library(library, run, objects, tmp_path):
     _, puts = objects
     inputs, outputs = job_dirs(tmp_path)
     api = library("old", api_key="k")
@@ -364,7 +369,7 @@ def test_contribute_to_a_protein_only_library(library, run, objects, tmp_path):
         )
     )
     code, out, _ = run(
-        "af3", "contribute", "--af-input-dir", inputs, "--af-output-dir", outputs,
+        "af3", "upload", "--af-input-dir", inputs, "--af-output-dir", outputs,
         "--db-version", "v1", "--work-dir", tmp_path / "w", "--json",
     )  # fmt: skip
     summary = json.loads(out)
@@ -377,7 +382,7 @@ def test_contribute_to_a_protein_only_library(library, run, objects, tmp_path):
     assert puts == []
 
 
-def test_contribute_templates_and_fulfils_claims(library, run, objects, tmp_path):
+def test_upload_templates_and_fulfils_claims(library, run, objects, tmp_path):
     inputs, outputs = job_dirs(tmp_path)
     work = tmp_path / "w"
     work.mkdir()
@@ -392,8 +397,8 @@ def test_contribute_templates_and_fulfils_claims(library, run, objects, tmp_path
     released = api.delete("/v1/in-flight/claims/c-unused").mock(return_value=httpx.Response(204))
     kept = api.delete("/v1/in-flight/claims/c-a").mock(return_value=httpx.Response(204))
     code, _, _ = run(
-        "af3", "contribute", "--af-input-dir", inputs, "--af-output-dir", outputs,
-        "--db-version", "v1", "--work-dir", work, "--templates",
+        "af3", "upload", "--af-input-dir", inputs, "--af-output-dir", outputs,
+        "--db-version", "v1", "--work-dir", work, "--artifact", "templates",
     )  # fmt: skip
     assert code == 0
     sent = bodies(request)
@@ -404,18 +409,98 @@ def test_contribute_templates_and_fulfils_claims(library, run, objects, tmp_path
     assert not (work / "msalib_claims.json").exists()
 
 
-def test_contribute_never_fails_the_job(library, run, objects, tmp_path, monkeypatch):
+def test_upload_never_fails_the_job(library, run, objects, tmp_path, monkeypatch):
     monkeypatch.setattr("msalib.client.time.sleep", lambda s: None)
     inputs, outputs = job_dirs(tmp_path)
     library("new").post("/v1/uploads/request").mock(
         return_value=httpx.Response(403, json={"error": {"code": "forbidden", "message": "no"}})
     )
     args = (
-        "af3", "contribute", "--af-input-dir", inputs, "--af-output-dir", outputs,
+        "af3", "upload", "--af-input-dir", inputs, "--af-output-dir", outputs,
         "--db-version", "v1", "--work-dir", tmp_path / "w", "--max-attempts", "1",
     )  # fmt: skip
     code, _, err = run(*args)
     assert code == 0 and "2 skipped" in err
     assert run(*args, "--strict")[0] == 1
-    assert run("af3", "contribute", "--af-input-dir", inputs, "--af-output-dir",
+    assert run("af3", "upload", "--af-input-dir", inputs, "--af-output-dir",
                tmp_path / "nowhere", "--db-version", "v1")[0] == 0  # fmt: skip
+
+
+# ---------------------------------------------------------------------------
+# one vocabulary across the regular and af3 commands
+# ---------------------------------------------------------------------------
+
+
+def test_af3_commands_share_flags_and_wording_with_the_regular_ones(run):
+    def flag_lines(*command: str) -> dict[str, str]:
+        own = run(*command, "-h")[1].split("\nFlags\n")[1].split("\n\n")[0]
+        found, last = {}, None
+        for line in own.splitlines():
+            name = next((w for w in line.split()[:2] if w.startswith("--")), None)
+            if name:
+                last = name.split("/")[0]
+                found[last] = " ".join(line.split())
+            elif last:  # a wrapped description continues the flag above it
+                found[last] += " " + " ".join(line.split())
+        return found
+
+    lookup, fetch, query = flag_lines("af3", "lookup"), flag_lines("fetch"), flag_lines("query")
+    af3_upload, upload = flag_lines("af3", "upload"), flag_lines("upload")
+    assert lookup["--source"] == fetch["--source"]
+    assert lookup["--artifact"] == query["--artifact"]
+    for name in ("--db-version", "--requester", "--visibility"):
+        assert af3_upload[name] == upload[name], name
+    for page in (run("af3", "-h")[1], run("af3", "upload", "-h")[1], run("upload", "-h")[1]):
+        assert "ontribut" not in page  # "upload" is the one word for it
+
+
+def test_earlier_af3_names_are_still_accepted(library, run, objects, tmp_path):
+    inputs, outputs = job_dirs(tmp_path)
+    api = library("new", token="t")
+    api.post("/v1/uploads/request").mock(side_effect=[grant(1), grant(2), grant(3)])
+    api.post(path__regex=r"/v1/uploads/ing-\d/complete").mock(
+        return_value=httpx.Response(202, json={"ingestion_id": "x", "status": "uploaded"})
+    )
+    code, out, _ = run(
+        "af3", "contribute", "--af-input-dir", inputs, "--af-output-dir", outputs,
+        "--db-version", "v1", "--work-dir", tmp_path / "w", "--templates", "--json",
+    )  # fmt: skip
+    assert code == 0 and json.loads(out)["uploaded"] == 3
+    assert "contribute" not in run("af3", "-h")[1]
+
+    api.post("/v1/query").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "seq_hash": HASH_A,
+                        "found": True,
+                        "hits": [hit(HASH_A, PROT_A, source="Unvetted")],
+                    }
+                ]
+            },
+        )
+    )
+    path = tmp_path / "in.json"
+    path.write_text(json.dumps(af3_input()))
+    err = run(
+        "af3", "lookup", "--input-json", path, "--work-dir", tmp_path,
+        "--preferred-sources", "OSG-Generated, GDM",
+    )[2]  # fmt: skip
+    assert "from the requested sources" in err
+
+
+def test_misses_are_reported_in_the_same_words(library, run, objects, tmp_path):
+    api = library("new")
+    api.post("/v1/query").mock(
+        return_value=httpx.Response(
+            200, json={"results": [{"seq_hash": HASH_A, "found": False, "hits": []}]}
+        )
+    )
+    path = tmp_path / "in.json"
+    path.write_text(json.dumps({"sequences": [{"protein": {"id": "A", "sequence": PROT_A}}]}))
+    lookup_err = run("af3", "lookup", "--input-json", path, "--work-dir", tmp_path)[2]
+    fetch_err = run("fetch", PROT_A)[2]
+    assert f"No cached entry for {HASH_A}; it will be computed." in lookup_err
+    assert "No cached entry for that sequence." in fetch_err

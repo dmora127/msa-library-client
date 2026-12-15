@@ -7,6 +7,7 @@ from pathlib import Path
 import typer
 
 from msalib import library
+from msalib.commands import wording
 from msalib.errors import EXIT_ERROR, UsageError
 from msalib.hashing import read_fasta
 from msalib.state import get_state
@@ -23,11 +24,9 @@ def upload(
         ...,
         exists=True,
         dir_okay=False,
-        help="The .a3m alignment (or templates JSON) to contribute.",
+        help="The .a3m alignment (or templates JSON) to upload.",
     ),
-    db_version: str = typer.Option(
-        ..., "--db-version", help="Reference database version the file was computed against."
-    ),
+    db_version: str = typer.Option(..., "--db-version", help=wording.DB_VERSION),
     sequence: str | None = typer.Option(
         None, "--sequence", help="The query sequence the file belongs to."
     ),
@@ -47,30 +46,20 @@ def upload(
     seq_length: int | None = typer.Option(
         None, "--seq-length", help="Sequence length, with --seq-hash."
     ),
-    molecule_type: str | None = typer.Option(
-        None, "--molecule-type", "-m", help="protein, rna or dna (default: protein)."
-    ),
-    artifact_type: str | None = typer.Option(
-        None, "--artifact", "-a", help="msa or templates (default: msa)."
-    ),
+    molecule_type: str | None = typer.Option(None, "--molecule-type", "-m", help=wording.MOLECULE),
+    artifact_type: str | None = typer.Option(None, "--artifact", "-a", help=wording.ARTIFACT_ONE),
     source: str | None = typer.Option(
         None, "--source", help="Source to publish under (default: the community source)."
     ),
-    visibility: str | None = typer.Option(
-        None, "--visibility", help="public or private (default: public)."
-    ),
-    requester: str | None = typer.Option(
-        None, "--requester", help="Name to record the upload under."
-    ),
-    claim_id: str | None = typer.Option(
-        None, "--claim-id", help="In-flight claim this upload fulfils."
-    ),
+    visibility: str | None = typer.Option(None, "--visibility", help=wording.VISIBILITY),
+    requester: str | None = typer.Option(None, "--requester", help=wording.REQUESTER),
+    claim_id: str | None = typer.Option(None, "--claim-id", help=wording.CLAIM_ID),
     wait: bool = typer.Option(
         False, "--wait", help="Wait until the library has verified the upload."
     ),
     timeout: float = typer.Option(300, "--timeout", help="Seconds to wait with --wait."),
 ) -> None:
-    """Contribute an alignment to the library (needs the `pelican` client).
+    """Upload an alignment to the library (needs the `pelican` client).
 
     The library hands out a write token for this one object, the file is
     uploaded to OSDF, and the library then verifies and publishes it.
@@ -94,7 +83,7 @@ def upload(
         if value is not None
     }
     client = state.client()
-    result = library.contribute(
+    result = library.upload(
         client,
         file,
         db_version=db_version,
@@ -117,9 +106,7 @@ def upload(
 
     def render() -> None:
         if result["outcome"] == "already_cached":
-            state.reporter.text(
-                f"Already cached, nothing uploaded: {result.get('osdf_uri', '(existing entry)')}"
-            )
+            state.reporter.text(wording.already_cached(result.get("osdf_uri", "(existing entry)")))
             return
         state.reporter.fields(
             result, ["ingestion_id", "status", "reject_reason", "osdf_uri", "visibility"]

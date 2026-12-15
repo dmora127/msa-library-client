@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import typer
 
+from msalib.commands import wording
 from msalib.errors import UsageError
 from msalib.state import get_state
 
@@ -16,7 +17,7 @@ app = typer.Typer(
 def create(
     ctx: typer.Context,
     sequence: str | None = typer.Argument(None, help="The sequence being computed."),
-    db_version: str = typer.Option(..., "--db-version", help="Reference database version in use."),
+    db_version: str = typer.Option(..., "--db-version", help=wording.DB_VERSION_CLAIM),
     seq_hash: str | None = typer.Option(
         None, "--seq-hash", help="Hash of the sequence, instead of the sequence."
     ),
@@ -27,7 +28,7 @@ def create(
         None, "--molecule-type", "-m", help="protein, rna or dna."
     ),
     artifact_type: str | None = typer.Option(None, "--artifact", "-a", help="msa or templates."),
-    requester: str | None = typer.Option(None, "--requester", help="Who is computing it."),
+    requester: str | None = typer.Option(None, "--requester", help=wording.REQUESTER_CLAIM),
     job_id: str | None = typer.Option(
         None, "--job-id", help="Your job's id, for your own reference."
     ),

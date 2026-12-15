@@ -1,4 +1,4 @@
-"""Library operations shared by the commands: query, download, contribute."""
+"""Library operations shared by the commands: query, download, upload."""
 
 from __future__ import annotations
 
@@ -139,11 +139,11 @@ def download(
 
 
 # ---------------------------------------------------------------------------
-# contribute
+# upload
 # ---------------------------------------------------------------------------
 
 
-def contribute(
+def upload(
     client: Client,
     file_path: str | Path,
     *,

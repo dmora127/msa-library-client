@@ -139,7 +139,7 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
         "msalib entries list --unclassified --csv",
     ),
     "entries publish": ("msalib entries publish <entry-id> --yes",),
-    "user": ("msalib user whoami", "msalib user contributions --limit 10"),
+    "user": ("msalib user whoami", "msalib user uploads --limit 10"),
     "claims": (
         'msalib claims create MKTAYIAKQR --db-version "<version>" --expected-seconds 3600',
         "msalib claims heartbeat <claim-id> --status running",
@@ -147,15 +147,16 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
     ),
     "af3": (
         "msalib af3 lookup --input-json af_input/job.json --work-dir msa_cache",
-        'msalib af3 contribute --af-input-dir af_input --af-output-dir af_output --db-version "<version>"',
+        'msalib af3 upload --af-input-dir af_input --af-output-dir af_output --db-version "<version>"',
     ),
     "af3 lookup": (
         "msalib af3 lookup --input-json af_input/job.json --work-dir msa_cache",
-        'msalib af3 lookup --input-json job.json --preferred-sources "OSG-Generated, GDM"',
+        'msalib af3 lookup --input-json job.json --source "OSG-Generated" --source "GDM"',
+        "msalib af3 lookup --input-json job.json --artifact templates",
         'msalib af3 lookup --input-json job.json --claim --db-version "<version>"',
     ),
-    "af3 contribute": (
-        'msalib af3 contribute --af-input-dir af_input --af-output-dir af_output --db-version "<version>"',
+    "af3 upload": (
+        'msalib af3 upload --af-input-dir af_input --af-output-dir af_output --db-version "<version>"',
     ),
     "api": (
         "msalib api --list",
@@ -317,6 +318,8 @@ def render(
     for name in path:
         command = command.commands[name]
     children = getattr(command, "commands", None)
+    if children:
+        children = {n: c for n, c in children.items() if not getattr(c, "hidden", False)}
     arguments, flags, inherited = _own_and_inherited(command, root)
     own_format = not children and prints_results(path)
     if own_format:

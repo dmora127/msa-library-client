@@ -181,7 +181,7 @@ def test_flags_are_the_commands_own_and_inherited_ones_are_separate(run):
 
 def test_format_is_a_flag_of_every_command_that_returns_a_result(run):
     returning = (
-        ["query"], ["fetch"], ["entries", "list"], ["user", "contributions"], ["stats"],
+        ["query"], ["fetch"], ["entries", "list"], ["user", "uploads"], ["stats"],
         ["upload-status"], ["claims", "create"], ["admin", "sources", "list"],
     )  # fmt: skip
     for command in returning:
@@ -765,8 +765,9 @@ def test_whoami_and_contributions(library, run):
     )
     code, out, err = run("user", "whoami")
     assert code == 0 and "me@x" in out and "https://enrol" in err
-    code, out, _ = run("user", "contributions")
+    code, out, _ = run("user", "uploads")
     assert code == 0 and "i1" in out
+    assert run("user", "contributions")[1] == out  # the API's name is still accepted
 
 
 def test_claims_lifecycle(library, run):

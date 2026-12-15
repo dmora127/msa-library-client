@@ -4,7 +4,7 @@
 AlphaFold 3 alignments (and templates) on OSDF so jobs can reuse them instead of
 recomputing them.
 
-With it you can look up and download cached alignments, contribute new ones,
+With it you can look up and download cached alignments, upload new ones,
 browse the library, plug the library into AlphaFold 3 jobs, and administer a
 library.
 
@@ -107,7 +107,7 @@ msalib fetch MKTAYIAKQR -o chainA.a3m
 msalib fetch <sha256> --source "OSG-Generated" --source "GDM"   # preferred order
 msalib fetch osdf:///namespace/object.a3m
 
-# Contribute
+# Upload
 msalib upload chainA.a3m --sequence MKTAYIAKQR --db-version "<reference DB version>"
 msalib upload chainA.a3m --fasta chainA.fa --db-version "…" --visibility private --wait
 msalib upload-status <ingestion-id>
@@ -119,7 +119,7 @@ msalib entries publish <entry-id>                # private -> public, one-way
 
 # You
 msalib user whoami
-msalib user contributions
+msalib user uploads
 
 # In-flight claims: tell others an alignment is being computed
 msalib claims create MKTAYIAKQR --db-version "…" --expected-seconds 3600
@@ -213,8 +213,8 @@ msalib af3 lookup --input-json af_input/job.json --work-dir msa_cache
 
 # ... run AlphaFold 3's data pipeline ...
 
-# Afterwards: give back what this job had to compute.
-msalib af3 contribute --af-input-dir af_input --af-output-dir af_output \
+# Afterwards: upload what this job had to compute.
+msalib af3 upload --af-input-dir af_input --af-output-dir af_output \
     --db-version "<reference DB version>" --requester "$USER"
 ```
 
@@ -226,17 +226,17 @@ msalib af3 contribute --af-input-dir af_input --af-output-dir af_output \
 - never touches a chain that already carries an alignment;
 - for a protein chain sets `unpairedMsa`, an empty `pairedMsa`, and leaves
   `templates` for AlphaFold 3 to search (or fills them from the library with
-  `--templates`);
-- `--preferred-sources "A, B"` restricts hits to those sources, in that order;
-  by default the first hit is used;
+  `--artifact templates`);
+- `--source A --source B` restricts hits to those sources, in that order (the
+  same flag as `fetch`); by default the first hit is used;
 - `--claim --db-version "…"` registers an in-flight claim for each miss.
 
-`af3 contribute`
+`af3 upload`
 
 - uploads only alignments the job computed itself: chains that had no alignment
   in `--af-input-dir`;
 - reports `already cached` instead of uploading duplicates;
-- `--templates` also contributes the templates found for protein chains;
+- `--artifact templates` also uploads the templates found for protein chains;
 - fulfils claims made by `af3 lookup --claim` and releases unused ones.
 
 Both retry transient failures with a 15–60 s pause (`--max-attempts`,
@@ -250,8 +250,8 @@ job-side helpers, kept for reference. The equivalents:
 | Shell helper | `msalib` |
 | --- | --- |
 | `cache_lookup.sh --input_json F --api_key K --api_url U/v1/query --work_dir D` | `msalib --url U --api-key K af3 lookup --input-json F --work-dir D` |
-| `--preferred_sources "A, B"` | `--preferred-sources "A, B"` (default is now: any source) |
-| `cache_upload.sh --af_input_dir I --af_output_dir O --api_key K --api_base_url U --db_version V --requester R` | `msalib --url U --api-key K af3 contribute --af-input-dir I --af-output-dir O --db-version V --requester R` |
+| `--preferred_sources "A, B"` | `--source A --source B` (default is now: any source) |
+| `cache_upload.sh --af_input_dir I --af_output_dir O --api_key K --api_base_url U --db_version V --requester R` | `msalib --url U --api-key K af3 upload --af-input-dir I --af-output-dir O --db-version V --requester R` |
 | `--upload_retries N` | `--upload-retries N` |
 | `-v` / `-s` | `--verbose` / `--quiet` |
 

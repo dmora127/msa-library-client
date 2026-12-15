@@ -18,7 +18,8 @@ import typer
 
 from msalib import af3json, library
 from msalib.client import Client
-from msalib.errors import EXIT_ERROR
+from msalib.commands import wording
+from msalib.errors import EXIT_ERROR, UsageError
 from msalib.hashing import sha256_bytes
 from msalib.output import short_hash
 from msalib.state import State, get_state
@@ -39,6 +40,15 @@ def _finish(state: State, summary: dict[str, Any], strict: bool, failed: bool) -
         state.reporter.json(summary)
     if failed and strict:
         raise typer.Exit(EXIT_ERROR)
+
+
+def _artifacts(artifact: list[str], templates: bool) -> list[str]:
+    """The artifact kinds asked for; alignments are always among them."""
+    for kind in artifact:
+        if kind not in wording.ARTIFACTS:
+            raise UsageError(f"'{kind}' is not valid for --artifact. Use msa or templates.")
+    kinds = ["msa", *artifact, *(["templates"] if templates else [])]
+    return list(dict.fromkeys(kinds))
 
 
 def _split(csv: str) -> list[str]:
@@ -66,40 +76,37 @@ def lookup(
         ..., "--input-json", help="AlphaFold 3 input JSON; rewritten in place on a hit."
     ),
     work_dir: Path = typer.Option(Path("."), "--work-dir", help="Where to download alignments."),
-    preferred_sources: str = typer.Option(
-        "",
-        "--preferred-sources",
-        help="Comma-separated sources, most preferred first. Hits from other sources are ignored. Empty: take the first hit.",
-    ),
-    templates: bool = typer.Option(
-        False, "--templates", help="Also use cached templates for protein chains."
-    ),
+    source: list[str] = typer.Option([], "--source", "-s", help=wording.SOURCES_PREFERRED),
+    artifact: list[str] = typer.Option([], "--artifact", "-a", help=wording.ARTIFACT_MANY),
+    preferred_sources: str = typer.Option("", "--preferred-sources", hidden=True),
+    templates: bool = typer.Option(False, "--templates", hidden=True),
     keep_files: bool = typer.Option(
         False, "--keep-files", help="Keep the downloaded files in the work dir."
     ),
     claim: bool = typer.Option(
         False,
         "--claim",
-        help="Claim the sequences that missed, so other jobs can see they are being computed (needs --db-version).",
+        help="Claim each miss, so other jobs can see it is being computed (needs --db-version).",
     ),
     db_version: str | None = typer.Option(
         None,
         "--db-version",
-        help="Reference database version this job computes against (for --claim).",
+        help=wording.DB_VERSION_CLAIM + " For --claim.",
     ),
     claims_file: Path | None = typer.Option(
         None,
         "--claims-file",
-        help="Where to record claim ids for 'af3 contribute' (default: <work-dir>/msalib_claims.json).",
+        help="Where to record claim ids for 'af3 upload' (default: <work-dir>/msalib_claims.json).",
     ),
-    requester: str | None = typer.Option(None, "--requester", help="Name recorded on claims."),
+    requester: str | None = typer.Option(None, "--requester", help=wording.REQUESTER_CLAIM),
     max_attempts: int = typer.Option(4, "--max-attempts", min=1, help="Tries per library request."),
     strict: bool = typer.Option(False, "--strict", help="Exit non-zero on failure instead of 0."),
 ) -> None:
-    """Fill an AlphaFold 3 input with cached alignments so the MSA search is skipped.
+    """Look up every chain of an AlphaFold 3 input and fill in the cached entries.
 
-    Chains that already carry an alignment are left alone. Chains without a
-    usable cached alignment are left for AlphaFold 3 to compute.
+    Each hit is downloaded and written into the input, so AlphaFold 3 skips
+    the MSA search for that chain. Chains that already carry an alignment are
+    left alone, and each miss is left for AlphaFold 3 to compute.
     """
     state = get_state(ctx)
     log = state.reporter
@@ -122,8 +129,11 @@ def lookup(
         spec = client.spec
         path = library.query_path(client)
         typed = spec.supports_field("POST", path, "molecule_type")
-        want_templates = templates and spec.supports_field("POST", path, "artifact_types")
-        sources = _split(preferred_sources)
+        artifacts = _artifacts(artifact, templates)
+        want_templates = "templates" in artifacts and spec.supports_field(
+            "POST", path, "artifact_types"
+        )
+        sources = [*source, *_split(preferred_sources)]
         work_dir.mkdir(parents=True, exist_ok=True)
 
         msas: dict[af3json.ChainKey, str] = {}
@@ -158,14 +168,10 @@ def lookup(
                     if any(h.get("artifact_type", "msa") == "msa" for h in hits):
                         have = ", ".join(sorted({str(h.get("source")) for h in hits}))
                         log.info(
-                            f"Hits for {label} but none from the preferred sources (have: {have}); computing it."
-                        )
-                    elif waiting:
-                        log.info(
-                            f"No cached alignment for {label}; {waiting} other job(s) are computing it."
+                            wording.none_from_sources(label, "msa", have) + "; it will be computed."
                         )
                     else:
-                        log.info(f"No cached alignment for {label}; computing it.")
+                        log.info(wording.no_entry(label, waiting) + "; it will be computed.")
                     continue
                 try:
                     file = library.download(
@@ -175,10 +181,10 @@ def lookup(
                     )
                     downloaded.append(file)
                     msas[key] = file.read_text()
-                    log.info(f"Cache hit for {label} ({hit.get('source')}).")
+                    log.info(f"Hit for {label} ({hit.get('source')}); downloaded.")
                 except Exception as exc:  # noqa: BLE001 - any failure means "compute it"
                     missed.append(key)
-                    log.warn(f"Could not use the cached alignment for {label}: {exc}")
+                    log.warn(f"Could not download the cached entry for {label}: {exc}")
                     continue
                 template_hit = (
                     library.choose_hit(hits, sources, "templates") if with_templates else None
@@ -195,18 +201,16 @@ def lookup(
                         if isinstance(parsed, list):
                             found_templates[result["seq_hash"]] = parsed
                     except Exception as exc:  # noqa: BLE001
-                        log.warn(f"Could not use cached templates for {label}: {exc}")
+                        log.warn(f"Could not download the cached templates for {label}: {exc}")
 
         if msas:
             summary["injected"] = af3json.inject(data, msas, found_templates)
             af3json.write_atomic(input_json, data)
             log.info(
-                f"Put cached alignments into {summary['injected']} chain(s) of {input_json.name}."
+                f"Filled in {summary['injected']} chain(s) of {input_json.name} from cached entries."
             )
         else:
-            log.info(
-                f"No usable cached alignments for {input_json.name}; all chains will be computed."
-            )
+            log.info(f"No cached entries used for {input_json.name}; every chain will be computed.")
         summary["missed"] = len(missed)
         if not keep_files:
             for file in downloaded:
@@ -225,7 +229,7 @@ def lookup(
     except typer.Exit:
         raise
     except Exception as exc:  # noqa: BLE001 - never fail the job
-        log.warn(f"Library lookup skipped: {exc}")
+        log.warn(f"Lookup skipped: {exc}")
         summary["error"] = str(exc)
         return _finish(state, summary, strict, True)
     _finish(state, summary, strict, False)
@@ -274,8 +278,9 @@ def _claim(
     return made
 
 
-@app.command("contribute")
-def contribute(
+@app.command("upload")
+@app.command("contribute", hidden=True)  # earlier name, still accepted
+def upload(
     ctx: typer.Context,
     af_input_dir: Path = typer.Option(
         ...,
@@ -287,21 +292,14 @@ def contribute(
         "--af-output-dir",
         help="AlphaFold 3 data-pipeline output directory (holds *_data.json).",
     ),
-    db_version: str = typer.Option(
-        ..., "--db-version", help="Reference database version the alignments were computed against."
-    ),
-    requester: str | None = typer.Option(
-        None, "--requester", help="Name to record the uploads under."
-    ),
+    db_version: str = typer.Option(..., "--db-version", help=wording.DB_VERSION),
+    requester: str | None = typer.Option(None, "--requester", help=wording.REQUESTER),
     work_dir: Path = typer.Option(
         Path("."), "--work-dir", help="Scratch directory for files being uploaded."
     ),
-    visibility: str | None = typer.Option(
-        None, "--visibility", help="public or private (default: public)."
-    ),
-    templates: bool = typer.Option(
-        False, "--templates", help="Also contribute the templates found for protein chains."
-    ),
+    visibility: str | None = typer.Option(None, "--visibility", help=wording.VISIBILITY),
+    artifact: list[str] = typer.Option([], "--artifact", "-a", help=wording.ARTIFACT_UPLOADS),
+    templates: bool = typer.Option(False, "--templates", hidden=True),
     claims_file: Path | None = typer.Option(
         None,
         "--claims-file",
@@ -313,9 +311,9 @@ def contribute(
     max_attempts: int = typer.Option(4, "--max-attempts", min=1, help="Tries per library request."),
     strict: bool = typer.Option(False, "--strict", help="Exit non-zero on failure instead of 0."),
 ) -> None:
-    """Give the alignments a job just computed back to the library.
+    """Upload the alignments an AlphaFold 3 job just computed.
 
-    Only chains that had no alignment going in are contributed, so cached or
+    Only chains that had no alignment going in are uploaded, so cached or
     user-supplied alignments are never uploaded back.
     """
     state = get_state(ctx)
@@ -323,8 +321,9 @@ def contribute(
     summary: dict[str, Any] = {"uploaded": 0, "already_cached": 0, "skipped": 0}
     claims_path = claims_file or work_dir / "msalib_claims.json"
     try:
+        templates = "templates" in _artifacts(artifact, templates)
         if not af_output_dir.is_dir():
-            log.info(f"No AlphaFold 3 output directory at {af_output_dir}; nothing to contribute.")
+            log.info(f"No AlphaFold 3 output directory at {af_output_dir}; nothing to upload.")
             return _finish(state, summary, strict, False)
 
         had_msa: set[af3json.ChainKey] = set()
@@ -371,9 +370,9 @@ def contribute(
                     )
 
         if not plan:
-            log.info("No newly computed alignments to contribute.")
+            log.info("No newly computed alignments to upload.")
             return _finish(state, summary, strict, False)
-        log.info(f"Found {len(plan)} newly computed item(s) to contribute.")
+        log.info(f"Found {len(plan)} newly computed file(s) to upload.")
 
         client = _job_client(state, max_attempts)
         spec = client.spec
@@ -395,7 +394,7 @@ def contribute(
             claim_id = claims.get(_claim_key(key)) if artifact_type == "msa" else None
             try:
                 file.write_bytes(payload)
-                result = library.contribute(
+                result = library.upload(
                     client,
                     file,
                     db_version=db_version,
@@ -411,7 +410,7 @@ def contribute(
                     log=log.info,
                 )
             except Exception as exc:  # noqa: BLE001 - one failure must not stop the rest
-                log.warn(f"Could not contribute {label}: {exc}")
+                log.warn(f"Could not upload {label}: {exc}")
                 summary["skipped"] += 1
                 continue
             finally:
@@ -419,10 +418,10 @@ def contribute(
             if claim_id:
                 used_claims.add(_claim_key(key))
             if result["outcome"] == "already_cached":
-                log.info(f"Already cached: {label}.")
+                log.info(wording.already_cached(label) + ".")
                 summary["already_cached"] += 1
             else:
-                log.info(f"Contributed {label}: {result.get('status')}.")
+                log.info(f"Uploaded {label}: {result.get('status')}.")
                 summary["uploaded"] += 1
             summary.setdefault("items", []).append(
                 {
@@ -435,13 +434,13 @@ def contribute(
 
         _release_unused(client, claims, used_claims, claims_path, log)
         log.info(
-            f"Contribution summary: {summary['uploaded']} uploaded, "
+            f"Upload summary: {summary['uploaded']} uploaded, "
             f"{summary['already_cached']} already cached, {summary['skipped']} skipped."
         )
     except typer.Exit:
         raise
     except Exception as exc:  # noqa: BLE001 - never fail the job
-        log.warn(f"Library contribution skipped: {exc}")
+        log.warn(f"Upload skipped: {exc}")
         summary["error"] = str(exc)
         return _finish(state, summary, strict, True)
     _finish(state, summary, strict, summary["skipped"] > 0)

@@ -9,6 +9,7 @@ import typer
 from rich.text import Text
 
 from msalib import library, pelican
+from msalib.commands import wording
 from msalib.errors import EXIT_MISS, MsalibError, UsageError
 from msalib.hashing import is_seq_hash, read_fasta
 from msalib.output import (
@@ -22,7 +23,7 @@ from msalib.output import (
 )
 from msalib.state import get_state
 
-MOLECULE_HELP = "protein, rna or dna (default: protein)."
+MOLECULE_HELP = wording.MOLECULE
 
 
 def register(app: typer.Typer) -> None:
@@ -171,10 +172,8 @@ def query(
     ),
     hashes: list[str] = typer.Option([], "--hash", help="Look up by sequence hash (repeatable)."),
     molecule_type: str | None = typer.Option(None, "--molecule-type", "-m", help=MOLECULE_HELP),
-    artifact: list[str] = typer.Option(
-        [], "--artifact", "-a", help="What to return: msa and/or templates (repeatable)."
-    ),
-    source: list[str] = typer.Option([], "--source", "-s", help="Only these sources (repeatable)."),
+    artifact: list[str] = typer.Option([], "--artifact", "-a", help=wording.ARTIFACT_MANY),
+    source: list[str] = typer.Option([], "--source", "-s", help=wording.SOURCES_ONLY),
     similar: bool = typer.Option(
         False, "--similar", help="On an exact miss, search for near-identical sequences."
     ),
@@ -246,10 +245,8 @@ def fetch(
         None, "--output", "-o", help="File to write (default: named after the object)."
     ),
     molecule_type: str | None = typer.Option(None, "--molecule-type", "-m", help=MOLECULE_HELP),
-    artifact: str = typer.Option("msa", "--artifact", "-a", help="msa or templates."),
-    source: list[str] = typer.Option(
-        [], "--source", "-s", help="Acceptable sources, most preferred first (repeatable)."
-    ),
+    artifact: str = typer.Option("msa", "--artifact", "-a", help=wording.ARTIFACT_ONE),
+    source: list[str] = typer.Option([], "--source", "-s", help=wording.SOURCES_PREFERRED),
     verify: bool = typer.Option(True, "--verify/--no-verify", help="Check the download's SHA-256."),
 ) -> None:
     """Download a cached alignment (needs the `pelican` client)."""
@@ -273,14 +270,12 @@ def fetch(
         )
         hits = results[0].get("hits") if results else []
         if not hits:
-            state.reporter.error("No cached entry for that sequence.")
+            state.reporter.error(wording.no_entry("that sequence") + ".")
             raise typer.Exit(EXIT_MISS)
         hit = library.choose_hit(hits, source, artifact)
         if hit is None:
             have = ", ".join(sorted({str(h.get("source")) for h in hits}))
-            raise MsalibError(
-                f"No {artifact} entry from the requested sources (available: {have})."
-            )
+            raise MsalibError(wording.none_from_sources("that sequence", artifact, have) + ".")
         uri = hit["osdf_uri"]
         expected = hit.get("a3m_sha256") if verify else None
         suffix = "json" if artifact == "templates" else "a3m"

@@ -21,7 +21,7 @@ from msalib.state import State
 
 app = typer.Typer(
     name="msalib",
-    help=("Look up, download and contribute cached AlphaFold 3 alignments from an MSA Library."),
+    help=("Look up, download and upload cached AlphaFold 3 alignments from an MSA Library."),
     no_args_is_help=True,
     add_completion=True,
     context_settings={"help_option_names": ["-h", "--help"]},
