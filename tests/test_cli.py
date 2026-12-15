@@ -217,6 +217,27 @@ def test_a_command_group_on_its_own_lists_its_commands(run):
     assert run("entries", "--json")[1] == run("entries", "-h")[1]
 
 
+def test_shell_completion_still_answers(run, monkeypatch):
+    monkeypatch.setenv("_MSALIB_COMPLETE", "complete_zsh")
+    monkeypatch.setenv("_TYPER_COMPLETE_ARGS", "msalib qu")
+    out = run()[1]
+    assert '"query"' in out and "Usage" not in out
+    monkeypatch.setenv("_TYPER_COMPLETE_ARGS", "msalib query --format ")
+    out = run()[1]
+    assert all(name in out for name in ("table", "pretty", "csv", "tsv", "json"))
+    assert "Usage" not in out
+    monkeypatch.setenv("_TYPER_COMPLETE_ARGS", "msalib admin sources ")
+    assert '"update"' in run()[1]
+
+
+def test_flags_that_act_without_a_command(run, monkeypatch):
+    assert run("--version")[1].startswith("msalib ")
+    # Handed to the completion installer rather than answered with the help page
+    # (what it prints depends on the shell it detects).
+    _, out, err = run("--show-completion")
+    assert "Usage" not in out + err
+
+
 def test_help_always_works_however_incomplete_the_line(run):
     assert run("upload", "--db-version", "-h")[0] == 0
     assert "msalib query [sequence]" in run("query", "MK", "--bogus", "--help")[1]

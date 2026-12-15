@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import enum
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -53,6 +54,9 @@ _GLOBAL_VALUES = {
     "--format",
 }
 PROG = "msalib"
+# Flags of the tool itself that do something without a command.
+_ROOT_ACTIONS = ("--version", "--install-completion", "--show-completion")
+COMPLETION_VAR = "_MSALIB_COMPLETE"  # set by the shell's completion script
 OUTPUT_PANEL = "Output format"
 
 
@@ -261,14 +265,20 @@ def run(argv: list[str]) -> int:
     """
     state.current_context = None
     root = build_command()
+    if os.environ.get(COMPLETION_VAR):
+        # The shell is asking for completions, not running a command.
+        try:
+            root.main(args=argv, prog_name=PROG, standalone_mode=False)
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 0
+        return 0
     typed = argv[: argv.index("--")] if "--" in argv else argv
     path = usage.find_command(root, argv)[1]
-    if "-h" in typed or "--help" in typed or usage.stops_at_a_group(root, typed):
+    acts_alone = not path and any(flag in typed for flag in _ROOT_ACTIONS)
+    wants_help = "-h" in typed or "--help" in typed
+    if wants_help or (usage.stops_at_a_group(root, typed) and not acts_alone):
         # Asking for help always works, however incomplete the rest of the line
         # is, and a command group named on its own is answered with its commands.
-        if "--version" in typed and not path:
-            sys.stdout.write(f"{PROG} {__version__}\n")
-            return 0
         helptext.render(root, path, PROG)
         return 0
 
