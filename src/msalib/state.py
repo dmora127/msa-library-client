@@ -9,6 +9,7 @@ import typer
 
 from msalib.client import Client
 from msalib.config import Config, Credentials, GlobalOptions, Settings, resolve_settings
+from msalib.errors import UsageError
 from msalib.output import Reporter
 
 
@@ -46,6 +47,20 @@ class State:
 # The context of the command that is running, so a usage mistake found inside
 # it can be answered with that command's own help.
 current_context: typer.Context | None = None
+
+
+def confirm(state: State, question: str, *, yes: bool) -> None:
+    """Ask before something that is hard to undo; --yes answers in advance."""
+    if yes:
+        return
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        raise UsageError(
+            f"{question} This needs confirming and there is no terminal to ask on.",
+            hint="Pass --yes to go ahead.",
+        )
+    if not typer.confirm(question, default=False, err=True):
+        state.reporter.info("Cancelled.")
+        raise typer.Exit(1)
 
 
 def get_state(ctx: typer.Context) -> State:

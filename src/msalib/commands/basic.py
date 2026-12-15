@@ -23,7 +23,7 @@ from msalib.config import (
     resolve_library,
 )
 from msalib.errors import ConfigError, NotSupported, UsageError
-from msalib.state import State, get_state
+from msalib.state import State, confirm, get_state
 
 config_app = typer.Typer(
     help="Show and change saved libraries and credentials.", no_args_is_help=True
@@ -135,7 +135,7 @@ def configure(
     if url is None:
         library, base = resolve_library(opts, config)
         if library is None:
-            raise UsageError("Give the library URL: msalib configure <LIBRARY_URL>")
+            raise UsageError("Give the library URL: msalib configure <library-url>")
     else:
         base = normalize_url(url)
         existing = config.by_url(base)
@@ -176,7 +176,8 @@ def configure(
     print_library(state, settings, spec)
     if not state.reporter.json_mode:
         default_note = " (default)" if config.default == library.name else ""
-        state.reporter.info(f"\nSaved as '{library.name}'{default_note} in {Config.path()}")
+        state.reporter.info("")
+        state.reporter.success(f"Saved as '{library.name}'{default_note} in {Config.path()}")
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +220,7 @@ def config_show(ctx: typer.Context) -> None:
                 ],
             )
             if rows
-            else state.reporter.info("No libraries configured. Run: msalib configure <LIBRARY_URL>")
+            else state.reporter.info("No libraries configured. Run: msalib configure <library-url>")
         ),
     )
 
@@ -234,25 +235,28 @@ def config_use(
         raise ConfigError(f"No library named '{name}' is configured.")
     config.default = name
     config.save()
-    get_state(ctx).reporter.info(f"Default library is now '{name}'.")
+    get_state(ctx).reporter.success(f"Default library is now '{name}'.")
 
 
 @config_app.command("remove")
 def config_remove(
-    ctx: typer.Context, name: str = typer.Argument(..., help="Saved library name.")
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Saved library name."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
 ) -> None:
     """Forget a saved library and its stored credentials."""
     config, credentials = Config.load(), Credentials.load()
-    library = config.libraries.pop(name, None)
-    if library is None:
+    if name not in config.libraries:
         raise ConfigError(f"No library named '{name}' is configured.")
+    confirm(get_state(ctx), f"Forget '{name}' and its stored credentials?", yes=yes)
+    library = config.libraries.pop(name)
     if config.default == name:
         config.default = next(iter(config.libraries), None)
     credentials.entries.pop(name, None)
     config.save()
     credentials.save()
     drop_cache(library.url)
-    get_state(ctx).reporter.info(f"Removed '{name}'.")
+    get_state(ctx).reporter.success(f"Removed '{name}'.")
 
 
 _SECRET_KEYS = {"api-key": "api_key", "admin-key": "admin_key", "token": "token"}
@@ -263,7 +267,7 @@ def _saved_library(state: State, config: Config) -> Library:
     library, _ = resolve_library(state.opts, config)
     if library is None:
         raise ConfigError(
-            "That URL is not a saved library.", hint="Save it first: msalib configure <LIBRARY_URL>"
+            "That URL is not a saved library.", hint="Save it first: msalib configure <library-url>"
         )
     return library
 
@@ -295,7 +299,7 @@ def config_set(
         credentials = Credentials.load()
         credentials.set(library.name, _SECRET_KEYS[key], value)
         credentials.save()
-        state.reporter.info(f"Stored {key} for '{library.name}' in {Credentials.path()}")
+        state.reporter.success(f"Stored {key} for '{library.name}' in {Credentials.path()}")
         return
     if key not in _LIBRARY_KEYS:
         raise UsageError(f"Unknown setting '{key}'.")
@@ -318,7 +322,7 @@ def config_set(
         drop_cache(library.url)
         library.url = normalize_url(value)
     config.save()
-    state.reporter.info(f"Set {key} for '{library.name}'.")
+    state.reporter.success(f"Set {key} for '{library.name}'.")
 
 
 @config_app.command("unset")
@@ -342,7 +346,7 @@ def config_unset(
         config.save()
     else:
         raise UsageError(f"Cannot unset '{key}'.")
-    state.reporter.info(f"Removed {key} from '{library.name}'.")
+    state.reporter.success(f"Removed {key} from '{library.name}'.")
 
 
 @config_app.command("path")
@@ -414,12 +418,12 @@ def login(ctx: typer.Context) -> None:
         return
     if isinstance(identity, dict):
         who = identity.get("requester") or identity.get("sub")
-        state.reporter.info(
+        state.reporter.success(
             f"Signed in to '{library.name}' as {who} "
             f"(can upload: {identity.get('can_upload')}, admin: {identity.get('is_admin')})."
         )
     else:
-        state.reporter.info(f"Token stored for '{library.name}'.")
+        state.reporter.success(f"Token stored for '{library.name}'.")
 
 
 def logout(ctx: typer.Context) -> None:
@@ -429,7 +433,7 @@ def logout(ctx: typer.Context) -> None:
     credentials = Credentials.load()
     credentials.set(library.name, "token", None)
     credentials.save()
-    state.reporter.info(f"Removed the stored token for '{library.name}'.")
+    state.reporter.success(f"Removed the stored token for '{library.name}'.")
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,9 @@
-"""Terminal output: results on stdout, everything else on stderr."""
+"""Terminal output: results on stdout, everything else on stderr.
+
+For people, results are aligned and coloured; for other programs (whenever
+stdout is not a terminal) they are tab-separated, complete and uncoloured.
+Colour only ever reinforces something the text already says.
+"""
 
 from __future__ import annotations
 
@@ -10,23 +15,54 @@ from typing import Any
 
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
-FORMATS = ("table", "csv", "json", "pretty")
+FORMATS = ("table", "pretty", "csv", "tsv", "json")
 
-# Colours (only used when writing to a terminal).
-LABEL_STYLE = "cyan"  # field names
-HEADER_STYLE = "bold cyan"  # table column headings
+# The eight basic ANSI colours only, each with one meaning.
+LABEL_STYLE = "bright_black"  # gray: field names and other secondary text
+HEADER_STYLE = "bold"  # table column headings
 TITLE_STYLE = "bold"  # the heading of a record
-FOUND_STYLE = "green"
-MISSING_STYLE = "yellow"
+ID_STYLE = "cyan"  # hashes and ids
+LINK_STYLE = "blue"  # object URIs and web links
+SUCCESS_STYLE = "green"
+FAILURE_STYLE = "red"
+WARNING_STYLE = "yellow"
+FOUND_STYLE = SUCCESS_STYLE
+MISSING_STYLE = WARNING_STYLE
 
-# CSV is for other programs: values are written whole, not abbreviated.
+SUCCESS_MARK = "✓"
+FAILURE_MARK = "✗"
+ALERT_MARK = "!"
+NEUTRAL_MARK = "-"
+
+ID_COLUMNS = {"sequence", "hash", "matched hash", "entry id", "ingestion id", "id", "job"}
+LINK_COLUMNS = {"uri", "url", "osdf_uri"}
+STATE_STYLES = {
+    "available": SUCCESS_STYLE,
+    "exact": SUCCESS_STYLE,
+    "ok": SUCCESS_STYLE,
+    "true": SUCCESS_STYLE,
+    "done": SUCCESS_STYLE,
+    "rejected": FAILURE_STYLE,
+    "failed": FAILURE_STYLE,
+    "false": FAILURE_STYLE,
+    "pending": WARNING_STYLE,
+    "uploaded": WARNING_STYLE,
+    "queued": WARNING_STYLE,
+    "running": WARNING_STYLE,
+    "miss": WARNING_STYLE,
+    "private": WARNING_STYLE,
+}
+STATE_COLUMNS = {"status", "match", "visibility", "enabled", "accepting", "expired", "was"}
+
+# Values are shortened only where a person is reading them.
 _abbreviate = True
 
 
 def human_size(n: int | None) -> str:
     if n is None:
-        return "-"
+        return "-" if _abbreviate else ""
     if not _abbreviate:
         return str(n)
     size = float(n)
@@ -39,10 +75,16 @@ def human_size(n: int | None) -> str:
 
 def short_hash(value: str | None, n: int = 12) -> str:
     if not value:
-        return "-"
+        return "-" if _abbreviate else ""
     if not _abbreviate:
         return value
     return value if len(value) <= n else value[:n] + "…"
+
+
+def short_time(value: Any) -> str:
+    """A timestamp to the second for people; exactly as given for programs."""
+    text = "" if value is None else str(value)
+    return text[:19].replace("T", " ") if _abbreviate else text
 
 
 def _cell(value: Any) -> str:
@@ -51,13 +93,28 @@ def _cell(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-class Reporter:
-    """Writes results in one of four formats.
+def _styled(column: str, value: Any) -> Text:
+    """A table cell, coloured by what kind of thing it holds."""
+    text = "-" if value is None else _cell(value)
+    name = column.lower()
+    if name in ID_COLUMNS:
+        return Text(text, style=ID_STYLE)
+    if name in LINK_COLUMNS:
+        return Text(text, style=LINK_STYLE)
+    if name in STATE_COLUMNS:
+        key = text.split()[0].lower() if text.strip() else ""
+        return Text(text, style=STATE_STYLES.get(key, ""))
+    return Text(text)
 
-    table   aligned columns (the default)
-    csv     comma-separated, full values, for other programs
-    json    the library's answer as JSON
+
+class Reporter:
+    """Writes results in one of five formats.
+
+    table   aligned columns; the default in a terminal
     pretty  one block per record, easier to read when rows are wide
+    tsv     tab-separated, no header, full values; the default when piped
+    csv     comma-separated with a header row, full values
+    json    the library's answer as JSON
     """
 
     def __init__(
@@ -69,8 +126,10 @@ class Reporter:
         quiet: bool = False,
     ):
         global _abbreviate
-        self.format = output or ("json" if json_mode else "table")
-        _abbreviate = self.format != "csv"
+        if output is None:
+            output = "json" if json_mode else ("table" if sys.stdout.isatty() else "tsv")
+        self.format = output
+        _abbreviate = self.format in ("table", "pretty")
         self.verbose_enabled = verbose
         self.quiet = quiet
         # Piped output is not folded to a terminal width, so it stays greppable.
@@ -82,14 +141,22 @@ class Reporter:
     def json_mode(self) -> bool:
         return self.format == "json"
 
+    @property
+    def for_people(self) -> bool:
+        return self.format in ("table", "pretty")
+
     # -- diagnostics (stderr) -------------------------------------------------
     def info(self, message: str) -> None:
         if not self.quiet:
             self.err.print(message, markup=False)
 
+    def success(self, message: str) -> None:
+        if not self.quiet:
+            self.err.print(Text.assemble((SUCCESS_MARK, SUCCESS_STYLE), " ", message))
+
     def verbose(self, message: str) -> None:
         if self.verbose_enabled and not self.quiet:
-            self.err.print(f"[dim]{_escape(message)}[/dim]")
+            self.err.print(Text(message, style=LABEL_STYLE))
 
     def warn(self, message: str, *, once: bool = False) -> None:
         if once:
@@ -97,12 +164,12 @@ class Reporter:
                 return
             self._said.add(message)
         if not self.quiet:
-            self.err.print(f"[yellow]warning:[/yellow] {_escape(message)}")
+            self.err.print(Text.assemble((ALERT_MARK, WARNING_STYLE), " ", message))
 
     def error(self, message: str, hint: str | None = None) -> None:
-        self.err.print(f"[red]error:[/red] {_escape(message)}")
+        self.err.print(Text.assemble(("error:", FAILURE_STYLE), " ", message))
         if hint:
-            self.err.print(_escape(hint))
+            self.err.print(Text(hint))
 
     # -- results (stdout) -----------------------------------------------------
     def json(self, data: Any) -> None:
@@ -117,10 +184,29 @@ class Reporter:
         for row in rows:
             writer.writerow([_cell(cell) for cell in row])
 
-    def table(self, columns: Sequence[str], rows: Iterable[Sequence[Any]]) -> None:
+    def tsv(self, rows: Iterable[Sequence[Any]]) -> None:
+        """Tab-separated, one record per line, no header: for cut, awk and friends."""
+        for row in rows:
+            cells = [_cell(cell).replace("\t", " ").replace("\n", " ") for cell in row]
+            sys.stdout.write("\t".join(cells) + "\n")
+
+    def table(
+        self,
+        columns: Sequence[str],
+        rows: Iterable[Sequence[Any]],
+        *,
+        empty: str = "Nothing to show.",
+    ) -> None:
         """A list of records, in the chosen format."""
+        rows = list(rows)
         if self.format == "csv":
             self.csv(columns, rows)
+            return
+        if self.format == "tsv":
+            self.tsv(rows)
+            return
+        if not rows:
+            self.info(empty)
             return
         if self.format == "pretty":
             for number, row in enumerate(rows, 1):
@@ -130,23 +216,23 @@ class Reporter:
             return
         table = Table(show_header=True, header_style=HEADER_STYLE, box=None, pad_edge=False)
         for column in columns:
-            table.add_column(column, overflow="fold")
+            table.add_column(column.upper(), overflow="fold")
         for row in rows:
-            table.add_row(*["-" if cell is None else _cell(cell) for cell in row])
+            table.add_row(*[_styled(c, cell) for c, cell in zip(columns, row, strict=False)])
         self.out.print(table)
 
     def record(self, data: dict[str, Any], *, title: str | None = None, indent: int = 0) -> None:
         """One record as aligned 'name  value' lines, skipping empty values."""
         pad = " " * indent
         if title:
-            self.out.print(f"{pad}[{TITLE_STYLE}]{_escape(title)}[/{TITLE_STYLE}]")
+            self.out.print(Text(pad + title, style=TITLE_STYLE))
         table = Table(show_header=False, box=None, pad_edge=False, padding=(0, 2, 0, 0))
         table.add_column(style=LABEL_STYLE)
         table.add_column(overflow="fold")
         for key, value in data.items():
-            if value in (None, "", [], {}):
+            if value in (None, "", [], {}, "-"):
                 continue
-            table.add_row(f"{pad}  {key}" if title else f"{pad}{key}", _cell(value))
+            table.add_row(f"{pad}  {key}" if title else f"{pad}{key}", _styled(key, value))
         self.out.print(table)
 
     def fields(self, data: dict[str, Any], keys: Sequence[str] | None = None) -> None:
@@ -155,11 +241,14 @@ class Reporter:
         if self.format == "csv":
             self.csv(["field", "value"], chosen.items())
             return
-        table = Table(show_header=False, box=None, pad_edge=False)
+        if self.format == "tsv":
+            self.tsv(chosen.items())
+            return
+        table = Table(show_header=False, box=None, pad_edge=False, padding=(0, 2, 0, 0))
         table.add_column(style=LABEL_STYLE)
         table.add_column(overflow="fold")
         for key, value in chosen.items():
-            table.add_row(key, "-" if value is None else _cell(value))
+            table.add_row(key, _styled(key, value))
         self.out.print(table)
 
     def result(self, data: Any, render) -> None:
@@ -168,7 +257,3 @@ class Reporter:
             self.json(data)
         else:
             render()
-
-
-def _escape(text: str) -> str:
-    return text.replace("[", "\\[")

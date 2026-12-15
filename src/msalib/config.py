@@ -218,7 +218,7 @@ class GlobalOptions:
     token_file: Path | None = None
     insecure: bool = False
     ca_bundle: Path | None = None
-    output: str = "table"  # table, csv, json or pretty
+    output: str | None = None  # table, pretty, csv, tsv or json; None picks by terminal
     verbose: bool = False
     quiet: bool = False
     device_login: bool | None = None  # None: only when run in a terminal
@@ -292,7 +292,7 @@ def resolve_library(opts: GlobalOptions, config: Config) -> tuple[Library | None
         return library, library.url
     raise ConfigError(
         "No library is configured.",
-        hint="Add one with: msalib configure <LIBRARY_URL>   (or pass --url / set MSALIB_URL)",
+        hint="Add one with: msalib configure <library-url>   (or pass --url / set MSALIB_URL)",
     )
 
 

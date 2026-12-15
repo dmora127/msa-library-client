@@ -11,7 +11,7 @@ from typing import Any
 
 import typer
 
-from msalib import __version__, state, usage
+from msalib import __version__, helptext, state, usage
 from msalib.commands import admin, af3, basic, claims, entries, query, upload, user
 from msalib.config import Config, GlobalOptions
 from msalib.errors import EXIT_ERROR, EXIT_USAGE, ApiError, MsalibError, UsageError
@@ -20,10 +20,7 @@ from msalib.state import State
 
 app = typer.Typer(
     name="msalib",
-    help=(
-        "Client for the MSA Library: look up, download and contribute cached "
-        "AlphaFold 3 alignments.\n\nStart with:  msalib configure <LIBRARY_URL>"
-    ),
+    help=("Look up, download and contribute cached AlphaFold 3 alignments from an MSA Library."),
     no_args_is_help=True,
     add_completion=True,
     context_settings={"help_option_names": ["-h", "--help"]},
@@ -36,6 +33,7 @@ _GLOBAL_FLAGS = {
     "--json",
     "--table",
     "--csv",
+    "--tsv",
     "--pretty",
     "--verbose",
     "-v",
@@ -62,10 +60,11 @@ class Format(enum.StrEnum):
     table = "table"
     pretty = "pretty"
     csv = "csv"
+    tsv = "tsv"
     json = "json"
 
 
-_OUTPUT_OPTIONS = ("output_format", "table", "pretty", "csv", "json")
+_OUTPUT_OPTIONS = ("output_format", "table", "pretty", "csv", "tsv", "json")
 
 
 def hoist_global_options(argv: list[str]) -> list[str]:
@@ -135,7 +134,10 @@ def root(
         None, "--format", help="How to print results.", rich_help_panel=OUTPUT_PANEL
     ),
     table: bool = typer.Option(
-        False, "--table", help="Same as --format table (the default).", rich_help_panel=OUTPUT_PANEL
+        False,
+        "--table",
+        help="Same as --format table (the default in a terminal).",
+        rich_help_panel=OUTPUT_PANEL,
     ),
     pretty: bool = typer.Option(
         False,
@@ -146,7 +148,13 @@ def root(
     csv: bool = typer.Option(
         False,
         "--csv",
-        help="Same as --format csv: comma-separated, full values.",
+        help="Same as --format csv: comma-separated with a header row, full values.",
+        rich_help_panel=OUTPUT_PANEL,
+    ),
+    tsv: bool = typer.Option(
+        False,
+        "--tsv",
+        help="Same as --format tsv: tab-separated, no header (the default when piped).",
         rich_help_panel=OUTPUT_PANEL,
     ),
     json: bool = typer.Option(
@@ -160,7 +168,13 @@ def root(
 ) -> None:
     chosen = [
         name
-        for name, on in (("table", table), ("csv", csv), ("json", json), ("pretty", pretty))
+        for name, on in (
+            ("table", table),
+            ("pretty", pretty),
+            ("csv", csv),
+            ("tsv", tsv),
+            ("json", json),
+        )
         if on
     ]
     if output_format is not None:
@@ -176,7 +190,7 @@ def root(
             token_file=token_file,
             insecure=insecure,
             ca_bundle=ca_bundle,
-            output=chosen[0] if chosen else "table",
+            output=chosen[0] if chosen else None,
             verbose=verbose,
             quiet=quiet,
             device_login=device_login,
@@ -221,7 +235,6 @@ def build_command() -> Any:
 
     for child in root.commands.values():
         visit(child)
-    usage.tidy_help(root)
     return root
 
 
@@ -249,30 +262,37 @@ def run(argv: list[str]) -> int:
     state.current_context = None
     root = build_command()
     typed = argv[: argv.index("--")] if "--" in argv else argv
-    if "-h" in typed or "--help" in typed:
-        # Asking for help always works, however incomplete the rest of the line is.
-        text = usage.help_context(root, argv, PROG).get_help()
-        if text:
-            sys.stdout.write(text.rstrip() + "\n")
+    path = usage.find_command(root, argv)[1]
+    if "-h" in typed or "--help" in typed or usage.stops_at_a_group(root, typed):
+        # Asking for help always works, however incomplete the rest of the line
+        # is, and a command group named on its own is answered with its commands.
+        if "--version" in typed and not path:
+            sys.stdout.write(f"{PROG} {__version__}\n")
+            return 0
+        helptext.render(root, path, PROG)
         return 0
+
+    def refuse(message: str, hint: str | None = None) -> int:
+        """Answer a usage mistake: the command's help, then what was wrong."""
+        helptext.render(root, path, PROG, stream=sys.stderr, brief=True)
+        sys.stderr.write("\n")
+        Reporter().error(message, hint)
+        return EXIT_USAGE
+
     missing = usage.option_missing_its_value(root, argv)
     if missing:
-        usage.show_help(usage.help_context(root, argv, PROG))
         message, hint = usage.explain_missing_value(missing, root, argv)
         if missing == "--library":
             saved = sorted(Config.load().libraries)
             hint = f"Saved libraries: {', '.join(saved)}" if saved else "None are saved yet."
-        Reporter().error(message, hint)
-        return EXIT_USAGE
+        return refuse(message, hint)
     try:
         result = root.main(args=hoist_global_options(argv), prog_name=PROG, standalone_mode=False)
     except SystemExit as exc:
         code = exc.code
         return code if isinstance(code, int) else (0 if code is None else EXIT_ERROR)
     except UsageError as exc:
-        usage.show_help(state.current_context)
-        Reporter().error(exc.message, exc.hint)
-        return exc.exit_code
+        return refuse(exc.message, exc.hint)
     except MsalibError as exc:
         Reporter().error(str(exc) if isinstance(exc, ApiError) else exc.message, exc.hint)
         return exc.exit_code
@@ -288,10 +308,7 @@ def run(argv: list[str]) -> int:
         if not hasattr(exc, "format_message"):
             return _unexpected(exc, "--verbose" in argv or "-v" in argv)
         # Raised by the command-line parser: unknown option, missing value, ...
-        if type(exc).__name__ != "NoArgsIsHelpError":  # that one has printed the help itself
-            usage.show_help(usage.help_context(root, argv, PROG))
-            Reporter().error(*usage.explain(exc, root, argv))
-        return int(getattr(exc, "exit_code", EXIT_USAGE))
+        return refuse(*usage.explain(exc, root, argv))
     return result if isinstance(result, int) else 0
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import typer
 
 from msalib.commands.entries import paged
-from msalib.output import short_hash
+from msalib.output import short_hash, short_time
 from msalib.state import get_state
 
 app = typer.Typer(help="Your identity and your own contributions.", no_args_is_help=True)
@@ -74,7 +74,7 @@ def contributions(
             ],
             [
                 [
-                    str(c.get("created_at") or "")[:19],
+                    short_time(c.get("created_at")),
                     c.get("status"),
                     short_hash(c.get("seq_hash")),
                     f"{c.get('molecule_type', 'protein')}/{c.get('artifact_type', 'msa')}",

@@ -11,7 +11,15 @@ from rich.text import Text
 from msalib import library, pelican
 from msalib.errors import EXIT_MISS, MsalibError, UsageError
 from msalib.hashing import is_seq_hash, read_fasta
-from msalib.output import FOUND_STYLE, MISSING_STYLE, Reporter, human_size, short_hash
+from msalib.output import (
+    FOUND_STYLE,
+    MISSING_STYLE,
+    NEUTRAL_MARK,
+    SUCCESS_MARK,
+    Reporter,
+    human_size,
+    short_hash,
+)
 from msalib.state import get_state
 
 MOLECULE_HELP = "protein, rna or dna (default: protein)."
@@ -116,9 +124,10 @@ def _print_grouped(reporter: Reporter, results: list[dict[str, Any]]) -> None:
             count = f"{len(hits)} hit{'s' if len(hits) != 1 else ''}"
         else:
             count = "no cached entry" + (f" ({waiting} being computed)" if waiting else "")
-        style = FOUND_STYLE if hits else MISSING_STYLE
+        style, mark = (FOUND_STYLE, SUCCESS_MARK) if hits else (MISSING_STYLE, NEUTRAL_MARK)
         reporter.out.print(
-            Text.assemble((label, "bold magenta"), "  ", (count, style)), highlight=False
+            Text.assemble((mark, style), " ", (label, "bold"), "  ", (count, style)),
+            highlight=False,
         )
         if result.get("name"):
             reporter.record({"hash": seq_hash}, indent=2)

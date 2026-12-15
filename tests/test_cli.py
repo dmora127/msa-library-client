@@ -151,67 +151,153 @@ def test_login_is_refused_by_a_key_only_library(library, run):
 
 
 # ---------------------------------------------------------------------------
-# help on incomplete or invalid commands
+# help pages and usage mistakes
 # ---------------------------------------------------------------------------
 
 
-def test_help_flag_shows_only_that_commands_options(run):
+def sections(text: str) -> list[str]:
+    """The section headings of a help page, in order."""
+    return [line for line in text.splitlines() if line and not line.startswith(" ")][1:]
+
+
+def test_help_page_has_the_standard_sections(run):
     code, out, _ = run("query", "--help")
-    assert code == 0 and "msalib query" in out and "--fasta" in out and "--similar" in out
-    assert "--db-version" not in out and "--library" not in out
-    assert run("upload", "-h")[1].count("--db-version") == 1
+    assert code == 0
+    assert out.splitlines()[0] == "Look up cached alignments for one or more sequences."
+    assert sections(out) == [
+        "Usage", "Arguments", "Flags", "Inherited flags", "Examples", "Learn more",
+    ]  # fmt: skip
+    assert "  msalib query [sequence] [flags]" in out
+    assert "  $ msalib query --fasta proteins.fa --pretty" in out
 
 
-def test_every_command_lists_the_output_formats(library, run):
-    for command in (["query"], ["entries", "list"], ["admin", "sources", "list"]):
-        out = run(*command, "-h")[1]
-        assert "Output format" in out and "--format" in out and "--pretty" in out
-    api = library("new")
-    api.get("/v1/stats").mock(return_value=httpx.Response(200, json={"data": {"species": 3}}))
+def test_flags_are_the_commands_own_and_inherited_ones_are_separate(run):
+    out = run("query", "-h")[1]
+    own, inherited = out.split("Inherited flags")
+    assert "--fasta <file>" in own and "--similar" in own and "-h, --help" in own
+    assert "--library" not in own and "--format" not in own and "--db-version" not in out
+    assert "--library <name>" in inherited
+    assert "--format {table|pretty|csv|tsv|json}" in inherited
+    assert "--table/--pretty/--csv/--tsv/--json" in inherited
+    assert "--install-completion" not in inherited
+
+
+def test_placeholders_follow_the_conventions(run):
+    assert "  msalib upload <file> [flags]" in run("upload", "-h")[1]
+    assert "  msalib upload-status <ingestion-id> [flags]" in run("upload-status", "-h")[1]
     assert (
-        run("stats", "--format", "csv")[1] == run("stats", "--csv")[1] == "field,value\nspecies,3\n"
+        "  msalib admin config set <assignments>... [flags]"
+        in run("admin", "config", "set", "-h")[1]
     )
-    assert run("--format=json", "stats")[1] == run("stats", "--json")[1]
-    assert run("stats", "--format", "csv", "--csv")[0] == 0  # the same choice twice is fine
-    code, _, err = run("stats", "--format", "xml")
-    assert (
-        code == 2 and err.splitlines()[-1] == "error: --format must be table, pretty, csv or json."
-    )
+    out = run("upload", "-h")[1]
+    assert "--db-version <version>" in out and "(required)" in out
+    assert "--timeout <number>" in out and "(default: 300)" in out
+    assert "<bool>" not in out and "<str>" not in out
+    assert "--visibility {public|private}" in out
 
 
-def test_option_without_its_value_says_what_to_give(library, run, tmp_path):
+def test_first_page_groups_the_commands(run):
+    code, out, _ = run()
+    assert code == 0
+    assert sections(out) == [
+        "Usage", "Core commands", "Setup commands", "Additional commands", "Flags",
+        "Examples", "Learn more",
+    ]  # fmt: skip
+    core = out.split("Core commands")[1].split("Setup commands")[0]
+    assert "  query " in core and "  entries " in core and "configure" not in core
+    assert run("--help")[1] == out
+    assert run("--version")[1].startswith("msalib ")
+
+
+def test_a_command_group_on_its_own_lists_its_commands(run):
+    code, out, err = run("admin", "sources")
+    assert code == 0 and err == ""
+    assert "  msalib admin sources <command> [flags]" in out
+    assert sections(out)[:2] == ["Usage", "Commands"] and "  update " in out
+    assert run("entries", "--json")[1] == run("entries", "-h")[1]
+
+
+def test_help_always_works_however_incomplete_the_line(run):
+    assert run("upload", "--db-version", "-h")[0] == 0
+    assert "msalib query [sequence]" in run("query", "MK", "--bogus", "--help")[1]
+
+
+def test_incomplete_command_shows_its_own_help_then_the_problem(library, run):
+    library("new")
+    code, out, err = run("query")
+    assert code == 2 and out == ""
+    assert "  msalib query [sequence] [flags]" in err and "--fasta <file>" in err
+    assert err.splitlines()[-1] == "error: Give a sequence, a FASTA file, or at least one hash."
+    # brief: enough to correct the line, with a pointer to the rest
+    assert "Inherited flags" not in err and "Examples" not in err
+    assert "  Use `msalib query --help` for the full help." in err
+
+
+def test_missing_argument_is_named_with_its_description(run):
+    code, _, err = run("upload", "--db-version", "v1")
+    assert code == 2 and "  msalib upload <file> [flags]" in err
+    assert err.splitlines()[-1].startswith("error: Missing <file>: The .a3m alignment")
+    code, _, err = run("af3", "contribute", "--af-input-dir", "x")
+    assert err.splitlines()[-1].startswith("error: Missing --af-output-dir: AlphaFold 3")
+
+
+def test_unknown_flag_gets_a_suggestion(run):
+    code, _, err = run("entries", "list", "--bogus")
+    assert code == 2 and "  msalib entries list [flags]" in err
+    assert err.splitlines()[-1] == "error: Unknown flag --bogus."
+    assert run("query", "MK", "--libary", "x")[2].splitlines()[-2:] == [
+        "error: Unknown flag --libary.", "Did you mean --library?",
+    ]  # fmt: skip
+    assert run("entries", "list", "--limt", "3")[2].splitlines()[-1] == "Did you mean --limit?"
+
+
+def test_unknown_command_shows_the_available_commands(run):
+    code, _, err = run("admin", "sources", "frobnicate")
+    assert code == 2 and "  msalib admin sources <command> [flags]" in err and "  update " in err
+    assert "frobnicate" in err.splitlines()[-1]
+
+
+def test_flag_without_its_value_says_what_to_give(library, run, tmp_path):
     library("new")
     fasta = tmp_path / "in.fa"
     fasta.write_text(f">a\n{SEQ}\n")
     for argv in (["query", "--fasta", fasta, "--format"], ["query", "--format", "--fasta", fasta]):
         code, out, err = run(*argv)
-        assert code == 2 and out == "" and "msalib query" in err
+        assert code == 2 and out == "" and "msalib query [sequence]" in err
         assert err.splitlines()[-2:] == [
-            "error: --format needs a value: table, pretty, csv or json.",
+            "error: --format needs a value: table, pretty, csv, tsv or json.",
             "For example: --format table",
         ]
     code, _, err = run("query", "MK", "--library")
     assert code == 2 and "--library needs a value" in err
     assert err.splitlines()[-1] == "Saved libraries: lib"
     code, _, err = run("query", "--fasta")
-    assert code == 2
     assert (
         err.splitlines()[-1]
         == "error: --fasta needs a value: Look up every record of a FASTA file."
     )
 
 
-def test_an_option_is_never_taken_as_another_options_value(library, run, tmp_path):
+def test_a_flag_is_never_taken_as_another_flags_value(library, run, tmp_path):
     library("new")
     a3m = tmp_path / "x.a3m"
     a3m.write_text(A3M)
     code, _, err = run("upload", a3m, "--sequence", SEQ, "--db-version", "--wait")
     assert code == 2 and err.splitlines()[-1].startswith("error: --db-version needs a value: ")
-    assert run("upload", "--db-version", "-h")[0] == 0
 
 
-def test_query_parameter_choices_are_checked_before_sending(library, run):
+def test_bad_values_are_reported_against_the_flag(library, run, tmp_path):
     route = library("new").get("/v1/entries").mock(return_value=httpx.Response(200, json={}))
+    code, _, err = run("query", "--fasta", tmp_path / "nofile.fa")
+    assert code == 2 and "Traceback" not in err
+    assert err.splitlines()[-1].startswith("error: --fasta: file ")
+    assert run("entries", "list", "-n", "0")[2].splitlines()[-1].startswith("error: --limit: ")
+    assert run("stats", "--format", "xml")[2].splitlines()[-1] == (
+        "error: --format must be table, pretty, csv, tsv or json."
+    )
+    assert run("query", "MK", "-m", "lipid")[2].splitlines()[-1] == (
+        "error: 'lipid' is not valid for --molecule-type. Use protein, rna or dna."
+    )
     code, _, err = run("entries", "list", "--visibility", "secret")
     assert code == 2 and not route.called
     assert err.splitlines()[-1] == (
@@ -219,31 +305,11 @@ def test_query_parameter_choices_are_checked_before_sending(library, run):
     )
 
 
-def test_mistyped_options_get_a_suggestion(run):
-    assert run("query", "MK", "--libary", "x")[2].splitlines()[-2:] == [
-        "error: Unknown option --libary.", "Did you mean --library?",
-    ]  # fmt: skip
-    assert run("entries", "list", "--limt", "3")[2].splitlines()[-1] == "Did you mean --limit?"
-
-
-def test_bad_values_are_reported_against_the_option(library, run, tmp_path):
-    library("new")
-    code, _, err = run("query", "--fasta", tmp_path / "nofile.fa")
-    assert code == 2 and "Traceback" not in err
-    assert err.splitlines()[-1].startswith("error: --fasta: file ")
-    assert run("entries", "list", "-n", "0")[2].splitlines()[-1].startswith("error: --limit: ")
-    code, _, err = run("query", "MK", "-m", "lipid")
-    assert (
-        err.splitlines()[-1]
-        == "error: 'lipid' is not valid for --molecule-type. Use protein, rna or dna."
-    )
-
-
-def test_help_shows_placeholders_not_type_names(run):
-    out = run("query", "-h")[1]
-    assert "<bool>" not in out and "<str>" not in out and "<path>" not in out
-    assert "[SEQUENCE]" in out and "table|pretty|csv|json" in out
-    assert "-h" in out and "PATH" in out
+def test_errors_that_are_not_about_usage_show_no_help(library, run):
+    library("old")
+    code, _, err = run("entries", "list")
+    assert code == 1 and "Usage" not in err
+    assert "Usage" not in run("stats", "--library", "nope")[2]
 
 
 def test_unexpected_failures_are_reported_without_a_traceback(library, run, monkeypatch):
@@ -259,42 +325,41 @@ def test_unexpected_failures_are_reported_without_a_traceback(library, run, monk
     assert "Traceback" in run("stats", "--verbose")[2]
 
 
-def test_incomplete_command_shows_its_own_help(library, run):
-    library("new")
-    code, out, err = run("query")
-    assert code == 2 and out == ""
-    assert "msalib query" in err and "--fasta" in err and "--db-version" not in err
-    assert err.rstrip().endswith("Give a sequence, a FASTA file, or at least one hash.")
+# ---------------------------------------------------------------------------
+# confirmations
+# ---------------------------------------------------------------------------
 
 
-def test_missing_argument_shows_the_commands_help(run):
-    code, _, err = run("upload", "--db-version", "v1")
-    assert code == 2 and "msalib upload" in err and "--visibility" in err
-    assert err.splitlines()[-1].startswith("error: Missing FILE: The .a3m alignment")
+def test_risky_commands_need_confirming(library, run):
+    api = library("new", token="t", admin_key="adm")
+    publish = api.patch("/v1/entries/abc").mock(
+        return_value=httpx.Response(200, json={"entry_id": "abc", "visibility": "public"})
+    )
+    flush = api.post("/v1/admin/auth/cache/flush").mock(
+        return_value=httpx.Response(200, json={"removed": 2})
+    )
+    # No terminal to ask on: refused, with the way to go ahead.
+    code, _, err = run("entries", "publish", "abc")
+    assert code == 2 and not publish.called and err.splitlines()[-1] == "Pass --yes to go ahead."
+    assert run("admin", "auth-cache", "flush")[0] == 2 and not flush.called
+    assert run("entries", "publish", "abc", "--yes")[0] == 0 and publish.called
+    assert run("admin", "auth-cache", "flush", "-y")[0] == 0 and flush.called
 
 
-def test_invalid_option_shows_the_commands_help(run):
-    code, _, err = run("entries", "list", "--bogus")
-    assert code == 2 and "msalib entries list" in err and "--species" in err
-    assert err.splitlines()[-1] == "error: Unknown option --bogus."
-
-
-def test_unknown_command_shows_the_available_commands(run):
-    code, _, err = run("admin", "sources", "frobnicate")
-    assert code == 2 and "msalib admin sources" in err and "update" in err
-    assert "frobnicate" in err.splitlines()[-1]
-
-
-def test_bare_group_shows_its_commands_once(run):
-    code, out, err = run("admin", "sources")
-    assert code == 2 and (out + err).count("Usage:") == 1 and "update" in out + err
-
-
-def test_errors_that_are_not_about_usage_show_no_help(library, run):
-    library("old")
-    code, _, err = run("entries", "list")
-    assert code == 1 and "Usage:" not in err
-    assert "Usage:" not in run("stats", "--library", "nope")[2]
+def test_confirmation_prompt_defaults_to_no(library, run, monkeypatch):
+    api = library("new", token="t")
+    publish = api.patch("/v1/entries/abc").mock(
+        return_value=httpx.Response(200, json={"entry_id": "abc", "visibility": "public"})
+    )
+    asked = []
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True)
+    monkeypatch.setattr(
+        "typer.confirm", lambda question, **kw: asked.append((question, kw["default"])) or False
+    )
+    code, _, err = run("entries", "publish", "abc")
+    assert code == 1 and not publish.called and "Cancelled." in err
+    assert asked == [("Make entry abc public? This cannot be undone.", False)]
 
 
 # ---------------------------------------------------------------------------
@@ -366,7 +431,7 @@ def test_fasta_records_are_labelled_by_their_header(library, run, tmp_path):
     fasta = tmp_path / "in.fa"
     fasta.write_text(f">sp|P1|KIN_HUMAN some kinase\n{SEQ}\n>chainB\nACDE\n")
     library("new").post("/v1/query").mock(return_value=httpx.Response(200, json=found(hit())))
-    code, out, _ = run("query", "ACDEFG", "--fasta", fasta)
+    code, out, _ = run("query", "ACDEFG", "--fasta", fasta, "--table")
     assert code == 0
     first_column = [line.split()[0] for line in out.splitlines()[1:]]
     assert first_column == [sequence_hash("ACDEFG")[:12] + "…", "sp|P1|KIN_HUMAN", "chainB"]
@@ -388,11 +453,11 @@ def test_pretty_output_groups_the_hits_of_a_sequence(library, run, tmp_path):
     code, out, _ = run("query", "--fasta", fasta, "--pretty")
     assert code == 0
     lines = [line.rstrip() for line in out.splitlines()]
-    assert lines.count("kinase  2 hits") == 1  # the sequence appears once, hits beneath it
+    assert lines.count("✓ kinase  2 hits") == 1  # the sequence appears once, hits beneath it
     assert (
         lines.index("  1. GDM")
         < lines.index("  2. OSG-Generated")
-        < lines.index("orphan  no cached entry")
+        < lines.index("- orphan  no cached entry")
     )
     assert f"  hash  {HASH}" in lines
 
@@ -411,13 +476,24 @@ def test_csv_output_has_one_row_per_hit_with_full_values(library, run, tmp_path)
     assert rows[0]["seq_hash"] == HASH and rows[0]["size_bytes"] == str(len(A3M))
 
 
-def test_table_is_the_default_and_formats_are_exclusive(library, run, tmp_path):
+def test_piped_output_is_tab_separated_and_complete(library, run, tmp_path):
     fasta = two_sequences_one_with_two_hits(library, tmp_path)
-    default = run("query", "--fasta", fasta)[1]
-    assert run("query", "--fasta", fasta, "--table")[1] == default
-    assert default.splitlines()[0].split()[:2] == ["sequence", "match"]
+    default = run("query", "--fasta", fasta)[1]  # the test captures output: not a terminal
+    assert default == run("query", "--fasta", fasta, "--tsv")[1]
+    rows = [line.split("\t") for line in default.splitlines()]
+    assert [r[:2] for r in rows] == [["kinase", "exact"], ["kinase", "exact"], ["orphan", "miss"]]
+    assert all(len(r) == len(rows[0]) for r in rows)  # no header, same columns on every line
+    assert str(len(A3M)) in rows[0] and "\x1b" not in default  # full values, no colour
+
+
+def test_table_can_be_asked_for_and_formats_are_exclusive(library, run, tmp_path):
+    fasta = two_sequences_one_with_two_hits(library, tmp_path)
+    table = run("query", "--fasta", fasta, "--table")[1]
+    assert table.splitlines()[0].split()[:2] == ["SEQUENCE", "MATCH"]
+    assert table == run("query", "--fasta", fasta, "--format", "table")[1]
     code, _, err = run("query", "--fasta", fasta, "--csv", "--pretty")
     assert code == 2 and "one output format" in err
+    assert run("query", "--fasta", fasta, "--format", "csv", "--csv")[0] == 0  # same choice twice
 
 
 def test_other_commands_follow_the_chosen_format(library, run):
@@ -425,14 +501,35 @@ def test_other_commands_follow_the_chosen_format(library, run):
     api.get("/v1/stats").mock(return_value=httpx.Response(200, json={"data": {"species": 3}}))
     api.get("/v1/entries").mock(
         return_value=httpx.Response(
-            200, json={"items": [{"seq_hash": HASH, "source": "GDM"}], "next_cursor": None}
+            200,
+            json={
+                "items": [
+                    {"seq_hash": HASH, "source": "GDM", "created_at": "2026-01-02T03:04:05.678Z"}
+                ],
+                "next_cursor": None,
+            },
         )
     )
     assert run("stats", "--csv")[1] == "field,value\nspecies,3\n"
+    assert run("stats")[1] == "species\t3\n"
+    assert run("--format=json", "stats")[1] == run("stats", "--json")[1]
     csv_out = run("entries", "list", "--csv")[1]
     assert csv_out.splitlines()[0].startswith("created,sequence,") and HASH in csv_out
+    assert "2026-01-02T03:04:05.678Z" in csv_out  # exact timestamp for programs
+    table = run("entries", "list", "--table")[1]
+    assert "2026-01-02 03:04:05" in table and HASH not in table  # shortened for people
     pretty = run("entries", "list", "--pretty")[1]
     assert pretty.splitlines()[0] == "[1]" and "source" in pretty and "GDM" in pretty
+
+
+def test_empty_lists_say_so(library, run):
+    library("new").get("/v1/entries").mock(
+        return_value=httpx.Response(200, json={"items": [], "next_cursor": None})
+    )
+    code, out, err = run("entries", "list", "--table")
+    assert code == 0 and out == "" and err.strip() == "No entries match."
+    assert run("entries", "list")[1:] == ("", "")  # nothing at all for a script
+    assert run("entries", "list", "--csv")[1].count("\n") == 1  # just the header row
 
 
 def test_query_options_newer_than_the_library_are_refused(library, run):
@@ -602,7 +699,7 @@ def test_entries_publish(library, run):
         .patch("/v1/entries/abc")
         .mock(return_value=httpx.Response(200, json={"entry_id": "abc", "visibility": "public"}))
     )
-    assert run("entries", "publish", "abc")[0] == 0
+    assert run("entries", "publish", "abc", "--yes")[0] == 0
     assert body_of(route) == {"visibility": "public"}
 
 
@@ -687,7 +784,7 @@ def test_admin_commands_send_the_admin_key(library, run):
     assert run("admin", "config", "set", "token_ttl_seconds=600")[0] == 0
     assert body_of(config) == {"token_ttl_seconds": 600}
     assert config.calls.last.request.headers["x-api-key"] == "adm"
-    assert run("admin", "sources", "update", "GDM", "--disable")[0] == 0
+    assert run("admin", "sources", "update", "GDM", "--disable", "--yes")[0] == 0
     assert body_of(source) == {"enabled": False}
     assert run("admin", "maintenance", "sweep-ingestions", "--dry-run", "--limit", "5")[0] == 0
     assert body_of(sweep) == {"dry_run": True, "limit": 5}

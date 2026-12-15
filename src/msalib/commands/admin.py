@@ -11,8 +11,8 @@ import typer
 
 from msalib.errors import UsageError
 from msalib.hashing import sha256_file
-from msalib.output import human_size, short_hash
-from msalib.state import State, get_state
+from msalib.output import human_size, short_hash, short_time
+from msalib.state import State, confirm, get_state
 
 app = typer.Typer(help="Administer a library (admin credential required).", no_args_is_help=True)
 config_app = typer.Typer(help="Runtime settings.", no_args_is_help=True)
@@ -143,12 +143,15 @@ def sources_update(
     ),
     notes: str | None = typer.Option(None, "--notes", help="Free-text notes."),
     rename: str | None = typer.Option(None, "--rename", help="New name for the source."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
 ) -> None:
     """Enable, disable or edit a source."""
     body = {"enabled": enabled, "idle_ttl_days": idle_ttl_days, "notes": notes, "name": rename}
     explicit = {key for key, value in body.items() if value is not None}
     if not explicit:
-        raise UsageError("Nothing to change.")
+        raise UsageError("Nothing to change: give at least one of the flags.")
+    if enabled is False:
+        confirm(get_state(ctx), f"Hide every entry of source '{name}' from queries?", yes=yes)
     state, result = _call(
         ctx,
         "PUT",
@@ -164,8 +167,12 @@ def sources_update(
 
 
 @maintenance_app.command("run")
-def maintenance_run(ctx: typer.Context) -> None:
+def maintenance_run(
+    ctx: typer.Context,
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+) -> None:
     """Retire idle entries, then delete the objects of retired ones."""
+    confirm(get_state(ctx), "Retire idle entries and delete the objects of retired ones?", yes=yes)
     state, result = _call(ctx, "POST", "/v1/admin/maintenance/run")
     _show(state, result)
 
@@ -385,7 +392,7 @@ def pending_fasta(
     text = result if isinstance(result, str) else ""
     if output:
         output.write_text(text)
-        state.reporter.info(f"Wrote {text.count('>')} sequence(s) to {output}")
+        state.reporter.success(f"Wrote {text.count('>')} sequence(s) to {output}")
     else:
         sys.stdout.write(text)
 
@@ -401,7 +408,7 @@ def _job_table(state: State, jobs: list[dict[str, Any]]) -> None:
                 j.get("sequence_count"),
                 j.get("posted_so_far"),
                 j.get("exit_code"),
-                str(j.get("created_at") or "")[:19],
+                short_time(j.get("created_at")),
                 short_hash(j.get("last_error"), 40),
             ]
             for j in jobs
@@ -557,8 +564,12 @@ def auth_cache_stats(ctx: typer.Context) -> None:
 
 
 @auth_cache_app.command("flush")
-def auth_cache_flush(ctx: typer.Context) -> None:
+def auth_cache_flush(
+    ctx: typer.Context,
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+) -> None:
     """Forget every cached token, so each is verified again on next use."""
+    confirm(get_state(ctx), "Forget every cached token?", yes=yes)
     state, result = _call(ctx, "POST", "/v1/admin/auth/cache/flush")
     _show(state, result)
 
@@ -618,7 +629,7 @@ def claims_list(
                     c.get("requester"),
                     c.get("job_id"),
                     c.get("age_seconds"),
-                    str(c.get("expires_at") or "")[:19],
+                    short_time(c.get("expires_at")),
                     c.get("expired"),
                 ]
                 for c in result
@@ -628,11 +639,16 @@ def claims_list(
 
 
 @claims_app.command("delete")
-def claims_delete(ctx: typer.Context, claim_id: str = typer.Argument(...)) -> None:
+def claims_delete(
+    ctx: typer.Context,
+    claim_id: str = typer.Argument(..., help="The claim id."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+) -> None:
     """Delete one in-flight claim."""
+    confirm(get_state(ctx), f"Delete claim {claim_id}?", yes=yes)
     state, _ = _call(
         ctx, "DELETE", "/v1/admin/in-flight/claims/{claim_id}", path_params={"claim_id": claim_id}
     )
     state.reporter.result(
-        {"deleted": claim_id}, lambda: state.reporter.info(f"Deleted {claim_id}.")
+        {"deleted": claim_id}, lambda: state.reporter.success(f"Deleted {claim_id}.")
     )

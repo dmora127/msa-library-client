@@ -7,8 +7,8 @@ from typing import Any
 import typer
 
 from msalib.client import Client
-from msalib.output import human_size, short_hash
-from msalib.state import get_state
+from msalib.output import human_size, short_hash, short_time
+from msalib.state import confirm, get_state
 
 app = typer.Typer(help="Browse, search and publish library entries.", no_args_is_help=True)
 
@@ -103,7 +103,7 @@ def list_entries(
             ],
             [
                 [
-                    str(e.get("created_at") or "")[:19],
+                    short_time(e.get("created_at")),
                     short_hash(e.get("seq_hash")),
                     f"{e.get('molecule_type', 'protein')}/{e.get('artifact_type', 'msa')}",
                     e.get("source"),
@@ -116,6 +116,7 @@ def list_entries(
                 ]
                 for e in items
             ],
+            empty="No entries match.",
         )
         if next_cursor:
             state.reporter.info(f"More entries follow. Continue with: --cursor {next_cursor}")
@@ -127,9 +128,11 @@ def list_entries(
 def publish(
     ctx: typer.Context,
     entry_id: str = typer.Argument(..., help="Id of one of your private entries."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
 ) -> None:
     """Make one of your private entries public. This cannot be undone."""
     state = get_state(ctx)
+    confirm(state, f"Make entry {entry_id} public? This cannot be undone.", yes=yes)
     entry = state.client().call(
         "PATCH",
         "/v1/entries/{entry_id}",

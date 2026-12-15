@@ -109,5 +109,5 @@ def release(ctx: typer.Context, claim_id: str = typer.Argument(..., help="The cl
         "DELETE", "/v1/in-flight/claims/{claim_id}", path_params={"claim_id": claim_id}
     )
     state.reporter.result(
-        {"released": claim_id}, lambda: state.reporter.info(f"Released {claim_id}.")
+        {"released": claim_id}, lambda: state.reporter.success(f"Released {claim_id}.")
     )

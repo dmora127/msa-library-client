@@ -132,25 +132,48 @@ msalib stats
 
 ### Output formats
 
-Every command takes `--format table|pretty|csv|json`, or the matching shorthand:
-
-| Option | Output |
+| Flag | Output |
 | --- | --- |
-| `--table` | aligned columns (the default) |
+| `--table` | aligned columns; the default in a terminal |
 | `--pretty` | one readable block per record; `query` lists each sequence once with all of its hits together beneath it |
-| `--csv` | comma-separated with a header row and full, unabbreviated values |
+| `--tsv` | tab-separated, no header row, full values; the default when the output is piped or redirected |
+| `--csv` | comma-separated with a header row and full values |
 | `--json` | the library's answer as JSON |
+
+`--format {table|pretty|csv|tsv|json}` does the same by name.
 
 ```bash
 msalib query --fasta proteins.fa --pretty
+msalib query --fasta proteins.fa | cut -f1,2        # tab-separated when piped
 msalib query --fasta proteins.fa --csv > hits.csv
 ```
+
+In a terminal, values are shortened for reading (hashes, sizes, timestamps) and
+coloured: green for found or available, yellow for missing or pending, red for
+rejected, cyan for hashes and ids, blue for object URIs. Every state is also
+written out in words or marked (`✓`, `-`, `!`), so nothing depends on colour;
+`NO_COLOR=1` turns colour off. Piped output is never coloured or shortened.
 
 With `--fasta`, results are labelled by each record's name (the header up to
 the first space) rather than by hash.
 
-Global options (`--library`, `--url`, `--json`, `--verbose`, …) can go anywhere
-on the line.
+### Help and mistakes
+
+`msalib <command> --help` has the same sections for every command: usage,
+arguments, flags, inherited flags, examples. Placeholders read `<required>`,
+`[optional]`, `{one|of|these}` and `repeatable...`.
+
+A command that is incomplete or mistyped is answered with its usage and flags
+and a line saying what to change, for example:
+
+```
+error: --format needs a value: table, pretty, csv, tsv or json.
+For example: --format table
+```
+
+Commands that are hard to undo ask first (`entries publish`, `config remove`,
+and the destructive `admin` commands). `--yes` answers in advance, and is
+required where there is no terminal to ask on.
 
 ### When a library is older than the client
 

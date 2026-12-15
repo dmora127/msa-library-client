@@ -1,0 +1,388 @@
+"""Help pages.
+
+Every page has the same sections in the same order: what the command does,
+Usage, the commands or arguments it takes, Flags, Inherited flags, Examples
+and Learn more.
+
+Placeholders follow the usual conventions: ``<required>``, ``[optional]``,
+``{one|of|these}``, ``repeatable...``, with dashes between words.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any, TextIO
+
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
+
+HEADING_STYLE = "bold"
+PLACEHOLDER_STYLE = "bright_black"
+
+# How the top-level commands are grouped on the first help page.
+ROOT_GROUPS = (
+    ("Core commands", ("query", "fetch", "upload", "upload-status", "entries", "user", "claims")),
+    ("Setup commands", ("configure", "config", "login", "logout")),
+    ("Additional commands", ("af3", "admin", "api", "health", "stats")),
+)
+
+# Flags of the tool itself that make no sense on a subcommand.
+ROOT_ONLY = ("version", "install_completion", "show_completion")
+FORMAT_SHORTHANDS = ("table", "pretty", "csv", "tsv", "json")
+
+# Value placeholders that say more than the value's type would.
+VALUE_NAMES = {
+    "library": "name",
+    "url": "url",
+    "api_key": "key",
+    "token": "token",
+    "db_version": "version",
+    "name": "name",
+    "source": "source",
+    "species": "species",
+    "cursor": "cursor",
+    "search": "text",
+    "seq_hash": "hash",
+    "hashes": "hash",
+    "sequence": "sequence",
+    "requester": "name",
+    "claim_id": "claim-id",
+    "job_id": "job-id",
+    "osdf_uri": "uri",
+    "preferred_sources": "sources",
+    "param": "key=value",
+    "data": "json",
+    "sha256": "hash",
+    "molecule_type": "type",
+    "artifact": "kind",
+    "artifact_type": "kind",
+    "visibility": "public|private",
+    "status": "claimed|running",
+    "work_dir": "dir",
+    "af_input_dir": "dir",
+    "af_output_dir": "dir",
+    "output": "file",
+    "input_json": "file",
+    "fasta": "file",
+    "token_file": "file",
+    "ca_bundle": "file",
+    "claims_file": "file",
+}
+
+EXAMPLES: dict[str, tuple[str, ...]] = {
+    "": (
+        "msalib configure https://library.example.org",
+        "msalib query MKTAYIAKQR",
+        "msalib query --fasta proteins.fa --pretty",
+        "msalib fetch MKTAYIAKQR --output chain-a.a3m",
+    ),
+    "configure": (
+        "msalib configure https://library.example.org --name main",
+        "msalib configure https://library.example.org --ca-bundle ca.crt",
+        "msalib configure        # re-read the active library's API description",
+    ),
+    "config": (
+        "msalib config show",
+        "msalib config use dev",
+        "msalib config set api-key",
+    ),
+    "config set": (
+        "msalib config set api-key              # prompts, input hidden",
+        "msalib config set insecure true",
+        "msalib config set condor-service msalib",
+    ),
+    "login": (
+        "msalib login                           # prompts for the token",
+        "msalib login --token-file token.txt",
+    ),
+    "query": (
+        "msalib query MKTAYIAKQR",
+        "msalib query --fasta proteins.fa --pretty",
+        "msalib query --hash <hash> --hash <hash> --csv",
+        "msalib query MKTAYIAKQR --similar",
+        "msalib query ACGU --molecule-type rna",
+    ),
+    "fetch": (
+        "msalib fetch MKTAYIAKQR --output chain-a.a3m",
+        'msalib fetch <hash> --source "OSG-Generated" --source "GDM"',
+        "msalib fetch osdf:///namespace/object.a3m",
+    ),
+    "upload": (
+        'msalib upload chain-a.a3m --sequence MKTAYIAKQR --db-version "<version>"',
+        'msalib upload chain-a.a3m --fasta chain-a.fa --db-version "<version>" --wait',
+        'msalib upload chain-a.a3m --fasta chain-a.fa --db-version "<version>" --visibility private',
+    ),
+    "upload-status": (
+        "msalib upload-status <ingestion-id>",
+        "msalib upload-status <ingestion-id> --wait",
+    ),
+    "entries": (
+        "msalib entries list --search kinase",
+        "msalib entries publish <entry-id>",
+    ),
+    "entries list": (
+        "msalib entries list --limit 20",
+        "msalib entries list --search kinase --species 'Homo sapiens'",
+        "msalib entries list --visibility private",
+        "msalib entries list --unclassified --csv",
+    ),
+    "entries publish": ("msalib entries publish <entry-id> --yes",),
+    "user": ("msalib user whoami", "msalib user contributions --limit 10"),
+    "claims": (
+        'msalib claims create MKTAYIAKQR --db-version "<version>" --expected-seconds 3600',
+        "msalib claims heartbeat <claim-id> --status running",
+        "msalib claims release <claim-id>",
+    ),
+    "af3": (
+        "msalib af3 lookup --input-json af_input/job.json --work-dir msa_cache",
+        'msalib af3 contribute --af-input-dir af_input --af-output-dir af_output --db-version "<version>"',
+    ),
+    "af3 lookup": (
+        "msalib af3 lookup --input-json af_input/job.json --work-dir msa_cache",
+        'msalib af3 lookup --input-json job.json --preferred-sources "OSG-Generated, GDM"',
+        'msalib af3 lookup --input-json job.json --claim --db-version "<version>"',
+    ),
+    "af3 contribute": (
+        'msalib af3 contribute --af-input-dir af_input --af-output-dir af_output --db-version "<version>"',
+    ),
+    "api": (
+        "msalib api --list",
+        "msalib api GET /v1/stats",
+        """msalib api POST /v1/query --data '{"sequence": "MKTAYIAKQR"}'""",
+        "msalib api GET /v1/entries --param limit=5",
+    ),
+    "admin": (
+        "msalib admin config get",
+        "msalib admin sources list",
+        "msalib admin maintenance sweep-ingestions --dry-run",
+    ),
+    "admin config set": ("msalib admin config set token_ttl_seconds=1200",),
+    "admin sources update": ('msalib admin sources update "GDM" --disable',),
+}
+
+
+def dashed(name: str) -> str:
+    return name.replace("_", "-").lower()
+
+
+def choices_of(param: Any) -> list[str]:
+    """The fixed set of values a parameter accepts, if it has one."""
+    descriptor = getattr(param, "type_descriptor", None)
+    if descriptor is None or not getattr(descriptor, "is_choice", False):
+        return []
+    return [str(getattr(c, "value", c)) for c in descriptor.choices or ()]
+
+
+def is_argument(param: Any) -> bool:
+    return getattr(param, "param_type_name", "") == "argument"
+
+
+def takes_value(param: Any) -> bool:
+    if is_argument(param):
+        return False
+    return not getattr(param, "is_flag", False) and not getattr(param, "count", False)
+
+
+def _kind(param: Any) -> tuple[str, bool]:
+    """A parameter's value type name and whether it repeats."""
+    try:
+        kind = str(param.bare_type())
+    except Exception:  # noqa: BLE001 - only a display hint
+        return "str", False
+    many = kind.startswith("list[")
+    return (kind[5:-1] if many else kind), many or getattr(param, "nargs", 1) == -1
+
+
+def placeholder(param: Any) -> str:
+    """What stands for a parameter's value in usage and help."""
+    kind, many = _kind(param)
+    if is_argument(param):
+        name = dashed(param.name)
+        text = f"<{name}>" if getattr(param, "required", False) else f"[{name}]"
+        return text + ("..." if many else "")
+    if not takes_value(param) or kind == "bool":
+        return ""
+    choices = choices_of(param)
+    if choices:
+        return "{" + "|".join(choices) + "}"
+    name = VALUE_NAMES.get(param.name)
+    if name and "|" in name:
+        return "{" + name + "}"
+    if name is None:
+        name = {"Path": "path", "int": "number", "float": "number"}.get(kind, "text")
+    return f"<{name}>" + ("..." if many else "")
+
+
+def label(param: Any) -> str:
+    """How a parameter is referred to in messages."""
+    if is_argument(param):
+        return placeholder(param)
+    return max(getattr(param, "opts", None) or [param.name], key=len)
+
+
+def _flag_names(param: Any) -> str:
+    opts = list(getattr(param, "opts", []))
+    short = next((o for o in opts if o.startswith("-") and not o.startswith("--")), None)
+    longs = [o for o in opts if o.startswith("--")]
+    longs += [o for o in getattr(param, "secondary_opts", []) if o.startswith("--")]
+    return (f"{short}, " if short else "    ") + "/".join(longs)
+
+
+def _default_note(param: Any) -> str:
+    text = (getattr(param, "help", None) or "").lower()
+    default = getattr(param, "default", None)
+    if "default" in text or isinstance(default, bool) or not takes_value(param):
+        return ""
+    if isinstance(default, (int, float)) or (isinstance(default, (str, Path)) and str(default)):
+        return f" (default: {default})"
+    return ""
+
+
+def _own_and_inherited(command: Any, root: Any) -> tuple[list[Any], list[Any], list[Any]]:
+    inherited_names = set() if command is root else {p.name for p in root.params}
+    arguments, flags = [], []
+    for param in getattr(command, "params", []):
+        if getattr(param, "hidden", False):
+            continue
+        if is_argument(param):
+            arguments.append(param)
+        elif not (param.name in inherited_names and not getattr(param, "expose_value", True)):
+            flags.append(param)
+    inherited = [] if command is root else [p for p in root.params if p.name not in ROOT_ONLY]
+    return arguments, flags, inherited
+
+
+def _two_columns(rows: list[tuple[Text | str, str]]) -> Table:
+    table = Table(show_header=False, box=None, pad_edge=False, padding=(0, 3, 0, 0))
+    table.add_column(no_wrap=True)
+    table.add_column(overflow="fold")
+    for left, right in rows:
+        table.add_row(left, Text(right))
+    return table
+
+
+def _flag_rows(params: list[Any]) -> list[tuple[Text, str]]:
+    rows = []
+    for param in params:
+        left = Text("  " + _flag_names(param))
+        value = placeholder(param)
+        if value:
+            left.append(" " + value, style=PLACEHOLDER_STYLE)
+        text = (getattr(param, "help", None) or "").strip()
+        if getattr(param, "required", False):
+            text += " (required)"
+        rows.append((left, text + _default_note(param)))
+    return rows
+
+
+def _first_line(command: Any) -> str:
+    text = (getattr(command, "help", None) or "").strip()
+    return text.split("\n\n")[0].replace("\n", " ") if text else ""
+
+
+def render(
+    root: Any,
+    path: list[str],
+    prog: str,
+    stream: TextIO | None = None,
+    *,
+    brief: bool = False,
+) -> None:
+    """Print the help page of the command at `path` (empty for the tool itself).
+
+    `brief` keeps to what is needed to correct a mistake: usage, commands,
+    arguments and the command's own flags.
+    """
+    command = root
+    for name in path:
+        command = command.commands[name]
+    children = getattr(command, "commands", None)
+    arguments, flags, inherited = _own_and_inherited(command, root)
+    stream = stream or sys.stdout
+    console = Console(file=stream, highlight=False, width=None if stream.isatty() else 100)
+
+    def heading(title: str) -> None:
+        console.print()
+        console.print(title, style=HEADING_STYLE)
+
+    description = (getattr(command, "help", None) or "").strip()
+    for index, paragraph in enumerate(description.split("\n\n")):
+        if index:
+            console.print()
+        console.print(Text(" ".join(line.strip() for line in paragraph.splitlines())))
+
+    heading("Usage")
+    words = [prog, *path]
+    if children:
+        words.append("<command>")
+    words += [placeholder(a) for a in arguments]
+    console.print(Text("  " + " ".join(words) + " [flags]"))
+
+    if children:
+        if command is root:
+            listed = {name for _, names in ROOT_GROUPS for name in names}
+            groups = [(title, [n for n in names if n in children]) for title, names in ROOT_GROUPS]
+            rest = [n for n in children if n not in listed]
+            if rest:
+                groups.append(("Other commands", rest))
+        else:
+            groups = [("Commands", list(children))]
+        for title, names in groups:
+            if not names:
+                continue
+            heading(title)
+            console.print(_two_columns([(Text("  " + n), _first_line(children[n])) for n in names]))
+
+    if arguments:
+        heading("Arguments")
+        console.print(
+            _two_columns(
+                [
+                    (
+                        Text("  " + placeholder(a)),
+                        (getattr(a, "help", None) or "").strip(),
+                    )
+                    for a in arguments
+                ]
+            )
+        )
+
+    visible = [p for p in flags if p.name != "version"] if command is root else flags
+    if visible or command is root:
+        heading("Flags")
+        rows = _flag_rows(visible)
+        rows.append((Text("  -h, --help"), "Show help for this command."))
+        if command is root:
+            rows.append((Text("      --version"), "Print the version."))
+        console.print(_two_columns(rows))
+
+    if brief:
+        heading("Learn more")
+        console.print(Text(f"  Use `{' '.join([prog, *path])} --help` for the full help."))
+        return
+
+    if inherited:
+        heading("Inherited flags")
+        rows = _flag_rows([p for p in inherited if p.name not in FORMAT_SHORTHANDS])
+        at = next((i for i, p in enumerate(inherited) if p.name in FORMAT_SHORTHANDS), len(rows))
+        shorthand = "/".join("--" + name for name in FORMAT_SHORTHANDS)
+        rows.insert(at, (Text("      " + shorthand), "Shorthand for --format <name>."))
+        console.print(_two_columns(rows))
+
+    examples = EXAMPLES.get(" ".join(path))
+    if examples:
+        heading("Examples")
+        for example in examples:
+            console.print(Text("  $ " + example))
+
+    heading("Learn more")
+    if children:
+        console.print(
+            Text(f"  Use `{' '.join([prog, *path])} <command> --help` for more about a command.")
+        )
+    else:
+        console.print(Text(f"  Use `{prog} --help` to see every command."))
+    if command is root:
+        console.print(Text(f"  Use `{prog} api --list` to see what a library offers."))
