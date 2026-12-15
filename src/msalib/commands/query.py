@@ -27,13 +27,16 @@ def _explicit(**named: Any) -> set[str]:
 
 
 def _hit_rows(results: list[dict[str, Any]]) -> list[list[Any]]:
+    """One row per hit. The first column is the FASTA record's name when the
+    sequence came from a FASTA file, otherwise the start of its hash."""
     rows = []
     for result in results:
+        name = result.get("name")
         hits = result.get("hits") or []
         if not hits:
             waiting = len(result.get("in_flight") or [])
             note = f"miss ({waiting} being computed)" if waiting else "miss"
-            rows.append([short_hash(result.get("seq_hash")), note, *[""] * 7])
+            rows.append([name or short_hash(result.get("seq_hash")), note, *[""] * 7])
             continue
         for hit in hits:
             similarity = hit.get("similarity")
@@ -42,7 +45,7 @@ def _hit_rows(results: list[dict[str, Any]]) -> list[list[Any]]:
                 match = f"similar {similarity.get('percent_identity', 0):.1f}%"
             rows.append(
                 [
-                    short_hash(hit.get("seq_hash") or result.get("seq_hash")),
+                    name or short_hash(hit.get("seq_hash") or result.get("seq_hash")),
                     match,
                     hit.get("artifact_type", "msa"),
                     hit.get("source"),
@@ -78,8 +81,12 @@ def query(
     """Look up cached alignments for one or more sequences."""
     state = get_state(ctx)
     sequences = [sequence] if sequence else []
+    names: list[str | None] = [None] * len(sequences)
     if fasta:
-        sequences += [seq for _, seq in read_fasta(fasta)]
+        for header, seq in read_fasta(fasta):
+            sequences.append(seq)
+            # The record's identifier: the header up to the first space.
+            names.append(header.split()[0] if header.strip() else None)
     results = library.query(
         state.client(),
         sequences=sequences,
@@ -92,6 +99,13 @@ def query(
             molecule_type=molecule_type, artifact_types=artifact, similarity_search=similar
         ),
     )
+    if len(results) == len(sequences) + len(hashes):  # one result per input, in order
+        # Copies: two records with the same sequence share one result.
+        labels = names + [None] * len(hashes)
+        results = [
+            {"name": name, **result} if name else result
+            for result, name in zip(results, labels, strict=True)
+        ]
     state.reporter.result(
         {"results": results},
         lambda: state.reporter.table(

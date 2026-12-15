@@ -212,6 +212,17 @@ def test_query_fasta_is_batched_by_hash(library, run, tmp_path):
     assert body_of(route) == {"seq_hashes": [HASH, sequence_hash("ACDE")]}
     results = json.loads(out)["results"]
     assert [r["found"] for r in results] == [True, False, True]
+    assert [r["name"] for r in results] == ["a", "b", "dup"]
+
+
+def test_fasta_records_are_labelled_by_their_header(library, run, tmp_path):
+    fasta = tmp_path / "in.fa"
+    fasta.write_text(f">sp|P1|KIN_HUMAN some kinase\n{SEQ}\n>chainB\nACDE\n")
+    library("new").post("/v1/query").mock(return_value=httpx.Response(200, json=found(hit())))
+    code, out, _ = run("query", "ACDEFG", "--fasta", fasta)
+    assert code == 0
+    first_column = [line.split()[0] for line in out.splitlines()[1:]]
+    assert first_column == [sequence_hash("ACDEFG")[:12] + "…", "sp|P1|KIN_HUMAN", "chainB"]
 
 
 def test_query_options_newer_than_the_library_are_refused(library, run):
