@@ -259,8 +259,13 @@ def test_remedy_and_enrollment_become_hints():
     enrol = api_error_from(
         httpx.Response(
             403,
-            json={"error": {"code": "x", "message": "m",
-                            "enrollment": {"url": "https://e", "message": "Enrol:"}}},
+            json={
+                "error": {
+                    "code": "x",
+                    "message": "m",
+                    "enrollment": {"url": "https://e", "message": "Enrol:"},
+                }
+            },
         )
     )
     assert enrol.hint == "Enrol: https://e"
@@ -317,7 +322,7 @@ def test_device_sign_in_stream_is_followed(mock_api, capsys):
     mock_api.post("/v1/query").mock(
         return_value=httpx.Response(
             200,
-            headers={"content-type": "text/plain; charset=utf-8"},
+            headers={"content-type": "text/plain; charset=utf-8", "cache-control": "no-store"},
             content=(prompt + '{"results": []}\n').encode(),
         )
     )
@@ -331,7 +336,9 @@ def test_device_sign_in_stream_is_followed(mock_api, capsys):
 def test_refused_device_sign_in_is_an_error(mock_api):
     text = "To continue ...\n\nSign-in was not completed. The request was rejected.\n"
     mock_api.post("/v1/query").mock(
-        return_value=httpx.Response(200, headers={"content-type": "text/plain"}, content=text)
+        return_value=httpx.Response(
+            200, headers={"content-type": "text/plain", "cache-control": "no-store"}, content=text
+        )
     )
     mock_api.get("/openapi.json").mock(return_value=httpx.Response(200, json=load_spec_doc("new")))
     client = Client(Settings(name="lib", url=BASE), device_login=True)

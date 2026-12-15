@@ -27,8 +27,18 @@ def isolated_home(tmp_path, monkeypatch):
     """Keep every test away from the real configuration, cache and environment."""
     monkeypatch.setenv("MSALIB_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("MSALIB_CACHE_DIR", str(tmp_path / "cache"))
-    for name in ("URL", "LIBRARY", "TOKEN", "TOKEN_FILE", "API_KEY", "ADMIN_KEY", "INSECURE",
-                 "CA_BUNDLE", "CONDOR_SERVICE", "PELICAN"):
+    for name in (
+        "URL",
+        "LIBRARY",
+        "TOKEN",
+        "TOKEN_FILE",
+        "API_KEY",
+        "ADMIN_KEY",
+        "INSECURE",
+        "CA_BUNDLE",
+        "CONDOR_SERVICE",
+        "PELICAN",
+    ):
         monkeypatch.delenv(f"MSALIB_{name}", raising=False)
     monkeypatch.delenv("_CONDOR_CREDS", raising=False)
     return tmp_path
@@ -54,8 +64,14 @@ def mock_api():
 def library(mock_api):
     """Save a configured library whose API is one of the fixture generations."""
 
-    def make(generation: str = "new", *, api_key: str | None = None, token: str | None = None,
-             admin_key: str | None = None, name: str = "lib") -> respx.Router:
+    def make(
+        generation: str = "new",
+        *,
+        api_key: str | None = None,
+        token: str | None = None,
+        admin_key: str | None = None,
+        name: str = "lib",
+    ) -> respx.Router:
         mock_api.get("/openapi.json").mock(
             return_value=httpx.Response(200, json=load_spec_doc(generation))
         )

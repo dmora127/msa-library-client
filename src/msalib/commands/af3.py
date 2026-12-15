@@ -29,7 +29,9 @@ JOB_BACKOFF = (15.0, 60.0)  # seconds between retries; jobs can afford to wait
 
 
 def _job_client(state: State, max_attempts: int) -> Client:
-    return state.client(attempts=max_attempts, backoff=JOB_BACKOFF, exponential=False)
+    return state.client(
+        attempts=max_attempts, backoff=JOB_BACKOFF, exponential=False, device_login=False
+    )
 
 
 def _finish(state: State, summary: dict[str, Any], strict: bool, failed: bool) -> None:

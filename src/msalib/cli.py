@@ -35,6 +35,7 @@ _GLOBAL_FLAGS = {
     "--quiet",
     "--insecure",
     "--device-login",
+    "--no-device-login",
     "--refresh-spec",
 }
 _GLOBAL_VALUES = {"--library", "--url", "--api-key", "--token", "--token-file", "--ca-bundle"}
@@ -88,10 +89,13 @@ def root(
     insecure: bool = typer.Option(
         False, "--insecure", help="Do not verify the library's TLS certificate."
     ),
-    device_login: bool = typer.Option(
-        False,
-        "--device-login",
-        help="Sign in interactively for this one call, where the library offers it.",
+    device_login: bool | None = typer.Option(
+        None,
+        "--device-login/--no-device-login",
+        help=(
+            "Follow the library's interactive sign-in when it asks for one "
+            "(default: only when run in a terminal)."
+        ),
     ),
     refresh_spec: bool = typer.Option(
         False, "--refresh-spec", help="Re-read the library's API description first."

@@ -26,11 +26,17 @@ FINAL_UPLOAD_STATES = ("available", "rejected")
 
 
 def query_path(client: Client, *, similar: bool = False) -> str:
-    if client.spec.has("POST", "/v2/query"):
-        return "/v2/query"
+    """The query route to use.
+
+    /v2/query only adds similarity search, and a library may ask for more
+    (a sign-in) there than on /v1/query, so it is used only when needed.
+    """
+    spec = client.spec
     if similar:
-        raise NotSupported("This library does not offer similarity search.")
-    return "/v1/query"
+        if not spec.has("POST", "/v2/query"):
+            raise NotSupported("This library does not offer similarity search.")
+        return "/v2/query"
+    return "/v1/query" if spec.has("POST", "/v1/query") else "/v2/query"
 
 
 def query(

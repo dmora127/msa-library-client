@@ -221,7 +221,7 @@ class GlobalOptions:
     json: bool = False
     verbose: bool = False
     quiet: bool = False
-    device_login: bool = False
+    device_login: bool | None = None  # None: only when run in a terminal
     refresh_spec: bool = False
 
 

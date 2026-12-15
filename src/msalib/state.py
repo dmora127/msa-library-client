@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import typer
@@ -27,13 +28,15 @@ class State:
     def client(self, **overrides: Any) -> Client:
         """The client for the active library (created once per invocation)."""
         if self._client is None or overrides:
-            client = Client(
-                self.settings,
-                self.reporter,
-                device_login=self.opts.device_login,
-                refresh_spec=self.opts.refresh_spec,
+            interactive = sys.stdin.isatty() and sys.stderr.isatty()
+            options: dict[str, Any] = {
+                "device_login": (
+                    interactive if self.opts.device_login is None else self.opts.device_login
+                ),
+                "refresh_spec": self.opts.refresh_spec,
                 **overrides,
-            )
+            }
+            client = Client(self.settings, self.reporter, **options)
             if overrides:
                 return client
             self._client = client

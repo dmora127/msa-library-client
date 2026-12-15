@@ -1,0 +1,505 @@
+"""The commands, run in-process against a mocked library."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import httpx
+import pytest
+
+from msalib import pelican
+from msalib.cli import hoist_global_options
+from msalib.config import Config, Credentials
+from msalib.hashing import sequence_hash, sha256_bytes
+
+from .conftest import BASE, ROOT, load_spec_doc
+
+SEQ = "MKTAYIAKQR"
+HASH = sequence_hash(SEQ)
+A3M = f">query\n{SEQ}\n>hit\nMKTAYIAKQK\n"
+
+
+def hit(**over) -> dict:
+    base = {
+        "seq_hash": HASH,
+        "source": "OSG-Generated",
+        "osdf_uri": f"osdf:///store/{HASH}.a3m",
+        "db_version": "v1",
+        "a3m_sha256": sha256_bytes(A3M.encode()),
+        "a3m_size_bytes": len(A3M),
+        "n_sequences": 2,
+        "species": "Homo sapiens",
+    }
+    return {**base, **over}
+
+
+def found(*hits: dict) -> dict:
+    return {"results": [{"seq_hash": HASH, "found": bool(hits), "hits": list(hits)}]}
+
+
+def body_of(route) -> dict:
+    return json.loads(route.calls.last.request.content)
+
+
+@pytest.fixture
+def fake_pelican(monkeypatch):
+    """Stand in for the pelican client: downloads write A3M, uploads are recorded."""
+    calls = {"get": [], "put": []}
+
+    def get(uri, dest, *, token_file=None, timeout=900):
+        calls["get"].append(uri)
+        Path(dest).write_text(A3M)
+
+    def put(src, uri, *, token_file, timeout=900):
+        calls["put"].append((Path(src).read_bytes(), uri, Path(token_file).read_text()))
+
+    monkeypatch.setattr(pelican, "get", get)
+    monkeypatch.setattr(pelican, "put", put)
+    return calls
+
+
+# ---------------------------------------------------------------------------
+# global options, configure, config, login
+# ---------------------------------------------------------------------------
+
+
+def test_global_options_may_follow_the_command():
+    argv = ["query", "MK", "--json", "--library", "dev", "--url=https://x", "--", "--json"]
+    assert hoist_global_options(argv) == [
+        "--json", "--library", "dev", "--url=https://x", "query", "MK", "--", "--json",
+    ]  # fmt: skip
+
+
+def test_configure_learns_the_library_from_its_description(mock_api, run):
+    mock_api.get("/openapi.json").mock(return_value=httpx.Response(200, json=load_spec_doc("old")))
+    code, out, _ = run("configure", "library.test", "--name", "main", "--json")
+    assert code == 0
+    summary = json.loads(out)
+    assert summary["accepts"] == ["API key (X-API-Key header)"]
+    assert summary["features"]["entries"] is False and summary["features"]["query"] is True
+    config = Config.load()
+    assert config.default == "main" and config.libraries["main"].url == BASE
+
+    mock_api.get("/openapi.json").mock(return_value=httpx.Response(200, json=load_spec_doc("new")))
+    code, out, _ = run("configure", "--json")  # refresh the active library
+    assert code == 0 and "bearer token" in json.loads(out)["accepts"]
+
+
+def test_configure_stops_on_an_untrusted_certificate(mock_api, run):
+    mock_api.get("/openapi.json").mock(
+        side_effect=httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED]")
+    )
+    code, _, err = run("configure", BASE)
+    assert code == 1 and "--insecure" in err and "--ca-bundle" in err
+    assert Config.load().libraries == {}
+
+
+def test_insecure_choice_is_saved(mock_api, run):
+    mock_api.get("/openapi.json").mock(return_value=httpx.Response(200, json=load_spec_doc("new")))
+    code, _, err = run("configure", BASE, "--insecure")
+    assert code == 0 and "verification is off" in err
+    assert Config.load().libraries["library.test"].insecure is True
+
+
+def test_commands_without_a_library_say_how_to_add_one(run):
+    code, _, err = run("stats")
+    assert code == 2 and "msalib configure" in err
+
+
+def test_config_set_stores_secrets_privately(library, run):
+    library("new")
+    assert run("config", "set", "api-key", "s3cret")[0] == 0
+    assert Credentials.load().get("lib", "api_key") == "s3cret"
+    code, out, _ = run("config", "show")
+    assert code == 0 and "api_key" in out and "s3cret" not in out
+    assert run("config", "unset", "api-key")[0] == 0
+    assert Credentials.load().get("lib", "api_key") is None
+
+
+def test_login_checks_and_stores_the_token(library, run):
+    api = library("new")
+    user = api.get("/v1/user").mock(
+        return_value=httpx.Response(
+            200, json={"sub": "u1", "requester": "me@x", "can_upload": True, "is_admin": False}
+        )
+    )
+    code, _, err = run("login", "--token", "tok123")
+    assert code == 0 and "me@x" in err
+    assert user.calls.last.request.headers["authorization"] == "Bearer tok123"
+    assert Credentials.load().get("lib", "token") == "tok123"
+    assert run("logout")[0] == 0
+    assert Credentials.load().get("lib", "token") is None
+
+
+def test_rejected_token_is_not_stored(library, run):
+    api = library("new")
+    api.get("/v1/user").mock(
+        return_value=httpx.Response(
+            401, json={"error": {"code": "unauthenticated", "message": "no"}}
+        )
+    )
+    assert run("login", "--token", "bad")[0] == 1
+    assert Credentials.load().get("lib", "token") is None
+
+
+def test_login_is_refused_by_a_key_only_library(library, run):
+    library("old")
+    code, _, err = run("login", "--token", "tok")
+    assert code == 1 and "config set api-key" in err
+
+
+# ---------------------------------------------------------------------------
+# query / fetch
+# ---------------------------------------------------------------------------
+
+
+def test_query_single_sequence(library, run):
+    route = (
+        library("new", api_key="k")
+        .post("/v1/query")
+        .mock(return_value=httpx.Response(200, json=found(hit())))
+    )
+    code, out, _ = run("query", SEQ, "--json")
+    assert code == 0 and json.loads(out)["results"][0]["found"] is True
+    assert body_of(route) == {"sequence": SEQ}
+    assert route.calls.last.request.headers["x-api-key"] == "k"
+
+
+def test_similarity_uses_v2_and_plain_queries_do_not(library, run):
+    api = library("new")
+    v1 = api.post("/v1/query").mock(return_value=httpx.Response(200, json=found()))
+    v2 = api.post("/v2/query").mock(return_value=httpx.Response(200, json=found()))
+    assert run("query", SEQ)[0] == 0 and v1.called and not v2.called
+    assert run("query", SEQ, "--similar", "-m", "protein")[0] == 0
+    assert body_of(v2) == {
+        "sequence": SEQ, "similarity_search": True, "molecule_type": "protein",
+    }  # fmt: skip
+
+
+def test_similarity_needs_v2(library, run):
+    doc = load_spec_doc("old")
+    del doc["paths"]["/v2/query"]
+    api = library("old")
+    api.get("/openapi.json").mock(return_value=httpx.Response(200, json=doc))
+    code, _, err = run("query", SEQ, "--similar")
+    assert code == 1 and "similarity" in err
+
+
+def test_sign_in_prompt_is_not_waited_on_outside_a_terminal(library, run):
+    prompt = "To continue, open this link and approve the request:\n\n  https://idp/device\n"
+    library("new").post("/v1/query").mock(
+        return_value=httpx.Response(
+            200,
+            headers={"content-type": "text/plain; charset=utf-8", "cache-control": "no-store"},
+            content=prompt,
+        )
+    )
+    code, out, err = run("query", SEQ)
+    assert code == 1 and "sign_in_required" in err and "msalib login" in err
+    assert "idp/device" not in out + err
+
+
+def test_query_fasta_is_batched_by_hash(library, run, tmp_path):
+    fasta = tmp_path / "in.fa"
+    fasta.write_text(f">a\n{SEQ}\n>b\nACDE\n>dup\n{SEQ.lower()}\n")
+    route = (
+        library("new").post("/v1/query").mock(return_value=httpx.Response(200, json=found(hit())))
+    )
+    code, out, _ = run("query", "--fasta", fasta, "--json", "--exit-code")
+    assert code == 3  # one of the sequences missed
+    assert body_of(route) == {"seq_hashes": [HASH, sequence_hash("ACDE")]}
+    results = json.loads(out)["results"]
+    assert [r["found"] for r in results] == [True, False, True]
+
+
+def test_query_options_newer_than_the_library_are_refused(library, run):
+    route = library("old").post("/v1/query").mock(return_value=httpx.Response(200, json=found()))
+    code, _, err = run("query", "ACGU", "--molecule-type", "rna")
+    assert code == 1 and "molecule_type" in err and not route.called
+
+
+def test_fetch_downloads_and_verifies(library, run, fake_pelican, tmp_path):
+    library("new").post("/v1/query").mock(
+        return_value=httpx.Response(200, json=found(hit(source="Other"), hit(source="GDM")))
+    )
+    out_file = tmp_path / "got.a3m"
+    code, out, _ = run("fetch", SEQ, "-o", out_file, "--source", "GDM", "--source", "Other")
+    assert code == 0 and out.strip() == str(out_file)
+    assert out_file.read_text() == A3M
+
+
+def test_fetch_rejects_a_corrupt_download(library, run, fake_pelican, tmp_path):
+    library("new").post("/v1/query").mock(
+        return_value=httpx.Response(200, json=found(hit(a3m_sha256="0" * 64)))
+    )
+    out_file = tmp_path / "got.a3m"
+    code, _, err = run("fetch", HASH, "-o", out_file)
+    assert code == 1 and "Checksum mismatch" in err and not out_file.exists()
+
+
+def test_fetch_miss(library, run, fake_pelican):
+    library("new").post("/v1/query").mock(return_value=httpx.Response(200, json=found()))
+    assert run("fetch", SEQ)[0] == 3 and fake_pelican["get"] == []
+
+
+def test_fetch_by_uri_needs_no_query(library, run, fake_pelican, tmp_path):
+    api = library("new")
+    code, _, _ = run("fetch", "osdf:///store/x.a3m", "-o", tmp_path / "x.a3m")
+    assert code == 0 and fake_pelican["get"] == ["osdf:///store/x.a3m"]
+    assert not any(call.request.url.path == "/v2/query" for call in api.calls)
+
+
+# ---------------------------------------------------------------------------
+# upload
+# ---------------------------------------------------------------------------
+
+GRANT = {
+    "ingestion_id": "11111111-1111-1111-1111-111111111111",
+    "osdf_uri": "osdf:///store/new.a3m",
+    "osdf_namespace": "/store",
+    "write_token": "scoped-write-token",
+    "expires_at": "2030-01-01T00:00:00Z",
+    "ttl_seconds": 1200,
+    "max_upload_size_bytes": 10**9,
+}
+
+
+def upload_routes(api, complete_status="uploaded - pending verification"):
+    request = api.post("/v1/uploads/request").mock(return_value=httpx.Response(200, json=GRANT))
+    complete = api.post(f"/v1/uploads/{GRANT['ingestion_id']}/complete").mock(
+        return_value=httpx.Response(
+            202, json={"ingestion_id": GRANT["ingestion_id"], "status": complete_status}
+        )
+    )
+    return request, complete
+
+
+def test_upload_requests_puts_and_completes(library, run, fake_pelican, tmp_path):
+    a3m = tmp_path / "x.a3m"
+    a3m.write_text(A3M)
+    request, complete = upload_routes(library("new", token="tok"))
+    code, out, _ = run(
+        "upload", a3m, "--sequence", SEQ, "--db-version", "v1", "--visibility", "private", "--json"
+    )
+    assert code == 0
+    sent = body_of(request)
+    assert sent["declared_sha256"] == sha256_bytes(A3M.encode())
+    assert sent["declared_size_bytes"] == len(A3M) and sent["visibility"] == "private"
+    assert "molecule_type" not in sent  # left to the library's default
+    assert fake_pelican["put"] == [(A3M.encode(), GRANT["osdf_uri"], "scoped-write-token")]
+    assert complete.called and json.loads(out)["outcome"] == "uploaded"
+    assert "scoped-write-token" not in out
+
+
+def test_upload_already_cached_sends_nothing(library, run, fake_pelican, tmp_path):
+    a3m = tmp_path / "x.a3m"
+    a3m.write_text(A3M)
+    library("new").post("/v1/uploads/request").mock(
+        return_value=httpx.Response(
+            409,
+            json={"error": {"code": "already_cached", "message": "x", "osdf_uri": "osdf:///old"}},
+        )
+    )
+    code, out, _ = run("upload", a3m, "--sequence", SEQ, "--db-version", "v1")
+    assert code == 0 and "osdf:///old" in out and fake_pelican["put"] == []
+
+
+def test_upload_wait_polls_the_status_route(library, run, fake_pelican, tmp_path, monkeypatch):
+    monkeypatch.setattr("msalib.library.time.sleep", lambda s: None)
+    a3m = tmp_path / "x.a3m"
+    a3m.write_text(A3M)
+    api = library("new")
+    upload_routes(api)
+    status = api.get(f"/v1/uploads/{GRANT['ingestion_id']}").mock(
+        side_effect=[
+            httpx.Response(
+                200, json={"ingestion_id": "i", "status": "uploaded - pending verification"}
+            ),
+            httpx.Response(
+                200, json={"ingestion_id": "i", "status": "rejected", "reject_reason": "bad a3m"}
+            ),
+        ]
+    )
+    code, out, _ = run("upload", a3m, "--sequence", SEQ, "--db-version", "v1", "--wait")
+    assert code == 1 and status.call_count == 2 and "bad a3m" in out
+
+
+def test_upload_status_falls_back_to_complete_on_older_libraries(library, run):
+    api = library("old", api_key="k")
+    complete = api.post("/v1/uploads/abc/complete").mock(
+        return_value=httpx.Response(200, json={"ingestion_id": "abc", "status": "available"})
+    )
+    code, out, _ = run("upload-status", "abc")
+    assert code == 0 and "available" in out and complete.called
+
+
+def test_private_upload_is_refused_by_a_library_without_visibility(library, run, tmp_path):
+    a3m = tmp_path / "x.a3m"
+    a3m.write_text(A3M)
+    request, _ = upload_routes(library("old", api_key="k"))
+    code, _, err = run(
+        "upload", a3m, "--sequence", SEQ, "--db-version", "v1", "--visibility", "private"
+    )
+    assert code == 1 and "visibility" in err and not request.called
+
+
+# ---------------------------------------------------------------------------
+# entries / user / claims / api / admin
+# ---------------------------------------------------------------------------
+
+
+def test_entries_list_follows_cursors_up_to_the_limit(library, run):
+    pages = [
+        {"items": [{"entry_id": f"e{i}"} for i in range(200)], "next_cursor": "c1"},
+        {"items": [{"entry_id": f"f{i}"} for i in range(50)], "next_cursor": "c2"},
+    ]
+    route = (
+        library("new")
+        .get("/v1/entries")
+        .mock(side_effect=[httpx.Response(200, json=p) for p in pages])
+    )
+    code, out, _ = run("entries", "list", "-n", "250", "-q", "kinase", "--unclassified", "--json")
+    assert code == 0
+    result = json.loads(out)
+    assert len(result["items"]) == 250 and result["next_cursor"] == "c2"
+    first, second = (dict(call.request.url.params) for call in route.calls)
+    assert first == {"q": "kinase", "classified": "false", "limit": "200"}
+    assert second == {"q": "kinase", "classified": "false", "limit": "50", "cursor": "c1"}
+
+
+def test_entries_not_supported_on_older_library(library, run):
+    library("old")
+    code, _, err = run("entries", "list")
+    assert code == 1 and "not supported by this library" in err
+
+
+def test_entries_publish(library, run):
+    route = (
+        library("new", token="t")
+        .patch("/v1/entries/abc")
+        .mock(return_value=httpx.Response(200, json={"entry_id": "abc", "visibility": "public"}))
+    )
+    assert run("entries", "publish", "abc")[0] == 0
+    assert body_of(route) == {"visibility": "public"}
+
+
+def test_whoami_and_contributions(library, run):
+    api = library("new", token="t")
+    api.get("/v1/user").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "sub": "s",
+                "requester": "me@x",
+                "groups": ["members"],
+                "can_upload": False,
+                "is_admin": False,
+                "enrollment": {"url": "https://enrol", "message": "Join:"},
+                "contributions": {"total": 1},
+            },
+        )
+    )
+    api.get("/v1/user/contributions").mock(
+        return_value=httpx.Response(
+            200,
+            json={"items": [{"ingestion_id": "i1", "status": "available"}], "next_cursor": None},
+        )
+    )
+    code, out, err = run("user", "whoami")
+    assert code == 0 and "me@x" in out and "https://enrol" in err
+    code, out, _ = run("user", "contributions")
+    assert code == 0 and "i1" in out
+
+
+def test_claims_lifecycle(library, run):
+    api = library("new", token="t")
+    create = api.post("/v1/in-flight/claims").mock(
+        return_value=httpx.Response(
+            200,
+            json={"in_flight_claim_id": "c1", "seq_hash": HASH, "db_version": "v1", "others": []},
+        )
+    )
+    beat = api.post("/v1/in-flight/claims/c1/heartbeat").mock(
+        return_value=httpx.Response(200, json={"active": True})
+    )
+    release = api.delete("/v1/in-flight/claims/c1").mock(return_value=httpx.Response(204))
+    assert run("claims", "create", SEQ, "--db-version", "v1", "--expected-seconds", "600")[0] == 0
+    assert body_of(create) == {
+        "sequence": SEQ, "db_version": "v1", "expected_duration_seconds": 600,
+    }  # fmt: skip
+    assert run("claims", "heartbeat", "c1", "--status", "running")[0] == 0
+    assert body_of(beat) == {"status": "running"}
+    assert run("claims", "release", "c1")[0] == 0 and release.called
+
+
+def test_api_passthrough_matches_path_templates(library, run):
+    api = library("new", admin_key="adm")
+    route = api.get("/v1/admin/classification/jobs/j-1").mock(
+        return_value=httpx.Response(200, json={"job_id": "j-1"})
+    )
+    code, out, _ = run("api", "GET", "/v1/admin/classification/jobs/j-1")
+    assert code == 0 and json.loads(out) == {"job_id": "j-1"}
+    assert route.calls.last.request.headers["x-api-key"] == "adm"
+    code, out, _ = run("api", "--list", "--json")
+    assert (
+        code == 0
+        and {"method": "GET", "path": "/v1/entries"}.items()
+        <= json.loads(out)[[o["path"] for o in json.loads(out)].index("/v1/entries")].items()
+    )
+    assert run("api", "GET", "/v1/nope")[0] == 1
+
+
+def test_admin_commands_send_the_admin_key(library, run):
+    api = library("new", api_key="user", admin_key="adm")
+    config = api.put("/v1/admin/config").mock(return_value=httpx.Response(200, json={}))
+    source = api.put("/v1/admin/sources/GDM").mock(return_value=httpx.Response(200, json={}))
+    sweep = api.post("/v1/admin/maintenance/sweep-ingestions").mock(
+        return_value=httpx.Response(200, json={"dry_run": True, "items": []})
+    )
+    fasta = api.get("/v1/admin/classification/pending.fa").mock(
+        return_value=httpx.Response(
+            200, text=">1|abc\nMK\n", headers={"content-type": "text/x-fasta"}
+        )
+    )
+    assert run("admin", "config", "set", "token_ttl_seconds=600")[0] == 0
+    assert body_of(config) == {"token_ttl_seconds": 600}
+    assert config.calls.last.request.headers["x-api-key"] == "adm"
+    assert run("admin", "sources", "update", "GDM", "--disable")[0] == 0
+    assert body_of(source) == {"enabled": False}
+    assert run("admin", "maintenance", "sweep-ingestions", "--dry-run", "--limit", "5")[0] == 0
+    assert body_of(sweep) == {"dry_run": True, "limit": 5}
+    code, out, _ = run("admin", "classification", "pending-fasta", "--limit", "1")
+    assert code == 0 and out == ">1|abc\nMK\n"
+    assert dict(fasta.calls.last.request.url.params) == {"limit": "1"}
+
+
+def test_admin_setting_unknown_to_the_library_is_refused(library, run):
+    route = (
+        library("old", admin_key="adm")
+        .put("/v1/admin/config")
+        .mock(return_value=httpx.Response(200, json={}))
+    )
+    code, _, err = run("admin", "config", "set", "in_flight_max_age_hours=5")
+    assert code == 1 and "in_flight_max_age_hours" in err and not route.called
+
+
+# ---------------------------------------------------------------------------
+# every operation the newer API describes has a command behind it
+# ---------------------------------------------------------------------------
+
+# Served for a web page's sign-in screen, not for API clients.
+NOT_FOR_CLIENTS = {
+    ("GET", "/v1/device/{user_code}"),
+    ("POST", "/v1/device/{user_code}/reject"),
+}
+
+
+def test_every_operation_is_reachable_from_a_command(new_spec):
+    source = "\n".join(p.read_text() for p in (ROOT / "src" / "msalib").rglob("*.py"))
+    used = set(re.findall(r'"(GET|POST|PUT|PATCH|DELETE)",\s*"(/[^"]*)"', source))
+    paths = set(re.findall(r'"(/v\d/[^"]*|/healthz)"', source))
+    described = {(o.method, o.path) for o in new_spec.operations()} - NOT_FOR_CLIENTS
+    missing = {op for op in described if op not in used and op[1] not in paths}
+    assert not missing, f"no command calls: {sorted(missing)}"

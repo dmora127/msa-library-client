@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -28,6 +29,19 @@ def binary() -> str:
     return found
 
 
+def _summarize(output: str, returncode: int) -> str:
+    """The last message pelican logged, without the log framing."""
+    lines = [line.strip() for line in (output or "").splitlines() if line.strip()]
+    if not lines:
+        return f"exit status {returncode}"
+    last = lines[-1]
+    found = re.search(r'msg="(.*)"\s*$', last)
+    message = found.group(1).replace('\\"', '"') if found else last
+    if "404" in message or "not found" in message.lower():
+        return "object not found (or not readable without a token)"
+    return message if len(message) <= 300 else message[:300] + "…"
+
+
 def _run(args: list[str], timeout: float) -> None:
     try:
         done = subprocess.run(
@@ -36,9 +50,10 @@ def _run(args: list[str], timeout: float) -> None:
     except subprocess.TimeoutExpired as exc:
         raise PelicanError(f"pelican {' '.join(args[:2])} timed out after {timeout:.0f}s") from exc
     if done.returncode != 0:
-        detail = (done.stderr or done.stdout or "").strip().splitlines()
-        tail = " | ".join(detail[-3:]) if detail else f"exit status {done.returncode}"
-        raise PelicanError(f"pelican {' '.join(args[:2])} failed: {tail}")
+        raise PelicanError(
+            f"pelican {' '.join(args[:2])} failed: "
+            f"{_summarize(done.stderr or done.stdout, done.returncode)}"
+        )
 
 
 def get(

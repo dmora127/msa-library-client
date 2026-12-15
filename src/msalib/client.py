@@ -22,8 +22,6 @@ from msalib.output import Reporter
 
 RETRY_STATUS = frozenset({429, 502, 503, 504})
 USER_AGENT = f"msalib/{__version__}"
-# The library offers its in-band device sign-in to curl-style clients only.
-DEVICE_USER_AGENT = f"curl/8.7.1 msalib/{__version__}"
 
 _JSON_START = re.compile(r"(?m)^[\[{]")
 
@@ -35,6 +33,16 @@ def _is_cert_failure(exc: BaseException) -> bool:
             return True
         seen = seen.__cause__ or seen.__context__
     return "CERTIFICATE_VERIFY_FAILED" in str(exc)
+
+
+def _is_sign_in_prompt(response: httpx.Response) -> bool:
+    """The library's held-open, plain-text device sign-in answer."""
+    headers = response.headers
+    return (
+        response.status_code == 200
+        and headers.get("content-type", "").startswith("text/plain")
+        and "no-store" in headers.get("cache-control", "")
+    )
 
 
 def api_error_from(response: httpx.Response) -> ApiError:
@@ -111,7 +119,7 @@ class Client:
             verify=settings.verify,
             timeout=timeout,
             headers={
-                "User-Agent": DEVICE_USER_AGENT if device_login else USER_AGENT,
+                "User-Agent": USER_AGENT,
                 "Accept": "application/json",
             },
         )
@@ -223,8 +231,8 @@ class Client:
         self.last_response = response
         if response.status_code >= 400:
             error = api_error_from(response)
-            if response.status_code == 401 and not error.hint:
-                error.hint = self._credential_hint()
+            if response.status_code == 401 and not error.hint and self._credential_hint():
+                error.hint = "This library needs a credential: " + self._credential_hint()
             raise error
         if response.status_code == 204 or not response.content:
             return None
@@ -245,7 +253,7 @@ class Client:
             ways.append("sign in with 'msalib login'")
         if spec.api_key_scheme:
             ways.append("store an API key with 'msalib config set api-key'")
-        return "This library needs a credential: " + " or ".join(ways) + "." if ways else ""
+        return " or ".join(ways) + "." if ways else ""
 
     def _send(
         self,
@@ -302,14 +310,25 @@ class Client:
         return wait * (2 ** (attempt - 1)) if self.exponential else wait
 
     def _send_once(self, method: str, url: str, kwargs: dict[str, Any]) -> httpx.Response:
-        if not self.device_login:
-            return self.http.request(method, url, **kwargs)
-        kwargs = dict(kwargs)
-        kwargs["timeout"] = httpx.Timeout(60.0, read=900.0)
+        # Always streamed: a library that wants the caller to sign in answers
+        # with an open-ended text stream, which must never be read to its end
+        # by a client that cannot show it to anyone.
+        if self.device_login:
+            kwargs = {**kwargs, "timeout": httpx.Timeout(60.0, read=900.0)}
         with self.http.stream(method, url, **kwargs) as response:
-            if not response.headers.get("content-type", "").startswith("text/plain"):
+            if not _is_sign_in_prompt(response):
                 response.read()
                 return response
+            if not self.device_login:
+                raise ApiError(
+                    401,
+                    "sign_in_required",
+                    "The library wants you to sign in for this request.",
+                    hint=(
+                        "Run the command in a terminal to sign in interactively, or give the\n"
+                        "client a credential: " + (self._credential_hint() or "a token or API key.")
+                    ),
+                )
             return self._follow_device_login(response)
 
     def _follow_device_login(self, response: httpx.Response) -> httpx.Response:

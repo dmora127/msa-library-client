@@ -38,6 +38,7 @@ ignore = ["B008"]  # typer.Option / typer.Argument in defaults is the Typer idio
 
 [tool.ruff.lint.per-file-ignores]
 "src/msalib/commands/*" = ["E501"]  # long option help strings
+"tests/*" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
