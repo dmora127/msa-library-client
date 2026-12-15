@@ -1,3 +1,264 @@
 # msa-library-client
 
-Command-line client for the MSA Library.
+`msalib` is a command-line client for the MSA Library: a service that caches
+AlphaFold 3 alignments (and templates) on OSDF so jobs can reuse them instead of
+recomputing them.
+
+With it you can look up and download cached alignments, contribute new ones,
+browse the library, plug the library into AlphaFold 3 jobs, and administer a
+library.
+
+## Install
+
+Requires Python 3.11+. Downloading and uploading objects also needs the
+[`pelican`](https://docs.pelicanplatform.org/install) client on `PATH`.
+
+```bash
+uv tool install git+ssh://git@github.com/dmora127/msa-library-client.git
+# or, from a checkout
+uv sync && uv run msalib --help
+```
+
+## Configure
+
+The client knows nothing about any particular library until you give it a URL.
+It then reads that library's `openapi.json` and learns from it which operations
+exist, which options each accepts, and which credentials the library takes.
+
+```bash
+msalib configure https://library.example.org --name main
+```
+
+`configure` prints what it found: the API version, the credentials the library
+accepts, and which command groups are available. The description is cached for
+an hour; `msalib configure` with no URL refreshes it, as does `--refresh-spec`
+on any command.
+
+Several libraries can be saved side by side:
+
+```bash
+msalib configure https://dev.example.org --name dev
+msalib config show            # list saved libraries
+msalib config use dev         # change the default
+msalib stats --library main   # or pick one per command
+```
+
+For one-off use, or in jobs, no saved configuration is needed:
+
+```bash
+msalib --url https://library.example.org stats
+MSALIB_URL=https://library.example.org msalib stats
+```
+
+### TLS
+
+Certificates are verified by default. If a library uses a private certificate
+authority, `configure` stops and asks you to choose one of:
+
+```bash
+msalib configure https://library.example.org --ca-bundle /path/to/ca.crt   # verify against its CA
+msalib configure https://library.example.org --insecure                    # do not verify
+```
+
+The choice is saved for that library. With `--insecure` a warning is printed on
+every run (silence it with `MSALIB_NO_TLS_WARNING=1`).
+
+### Credentials
+
+Which of these apply depends on what the library declares.
+
+| Credential | How to provide it |
+| --- | --- |
+| Bearer token | `msalib login` (stores and checks it), `--token`, `--token-file`, `MSALIB_TOKEN`, `MSALIB_TOKEN_FILE` |
+| Token in an HTCondor job | `msalib configure … --condor-service NAME` (or `MSALIB_CONDOR_SERVICE`) reads `$_CONDOR_CREDS/NAME.use` |
+| API key | `msalib config set api-key`, `--api-key`, `MSALIB_API_KEY` |
+| Admin API key | `msalib config set admin-key`, `MSALIB_ADMIN_KEY` (sent only to admin operations) |
+
+Order of precedence: command-line flag, environment, job credential, stored
+value. A bearer token is preferred over an API key where the library accepts
+both, and a token is never sent to a library that does not declare bearer
+authentication. Stored secrets live in a private file (`msalib config path`).
+
+**Interactive sign-in.** Some libraries answer a request that needs an identity
+with a sign-in link and wait for you to approve it. In a terminal, `msalib`
+shows the link and continues once you approve. Outside a terminal (scripts,
+jobs) it fails at once with `sign_in_required` instead of waiting; use
+`--device-login` / `--no-device-login` to force either behaviour.
+
+## Everyday use
+
+```bash
+# Look up
+msalib query MKTAYIAKQR
+msalib query --fasta proteins.fa                 # one batched request
+msalib query --hash <sha256> --hash <sha256>
+msalib query MKTAYIAKQR --similar                # near-identical sequences on a miss
+msalib query ACGU --molecule-type rna --artifact msa --artifact templates
+msalib query MKTAYIAKQR --exit-code              # exit 3 on a miss
+
+# Download (verifies the SHA-256 the library recorded)
+msalib fetch MKTAYIAKQR -o chainA.a3m
+msalib fetch <sha256> --source "OSG-Generated" --source "GDM"   # preferred order
+msalib fetch osdf:///namespace/object.a3m
+
+# Contribute
+msalib upload chainA.a3m --sequence MKTAYIAKQR --db-version "<reference DB version>"
+msalib upload chainA.a3m --fasta chainA.fa --db-version "…" --visibility private --wait
+msalib upload-status <ingestion-id>
+
+# Browse
+msalib entries list --search kinase --limit 20
+msalib entries list --visibility private
+msalib entries publish <entry-id>                # private -> public, one-way
+
+# You
+msalib user whoami
+msalib user contributions
+
+# In-flight claims: tell others an alignment is being computed
+msalib claims create MKTAYIAKQR --db-version "…" --expected-seconds 3600
+msalib claims heartbeat <claim-id> --status running
+msalib claims release <claim-id>
+
+msalib health
+msalib stats
+```
+
+Add `--json` to any command for machine-readable output. Global options
+(`--library`, `--url`, `--json`, `--verbose`, …) can go anywhere on the line.
+
+### When a library is older than the client
+
+A command or option the configured library does not describe is refused with a
+clear message rather than sent:
+
+```
+$ msalib entries list --library main
+error: GET /v1/entries is not supported by this library (https://library.example.org).
+$ msalib query ACGU --molecule-type rna --library main
+error: This library does not accept 'molecule_type' on POST /v1/query.
+```
+
+Options left at their default are simply omitted for such a library.
+
+### Calling the API directly
+
+Anything the library describes can be called, including operations newer than
+this client:
+
+```bash
+msalib api --list
+msalib api GET /v1/stats
+msalib api POST /v1/query -d '{"sequence": "MKTAYIAKQR"}'
+msalib api GET /v1/entries -p limit=5 -p species="Homo sapiens"
+```
+
+## In AlphaFold 3 jobs
+
+Two commands wrap the library around the AlphaFold 3 data pipeline. Both are
+**best-effort**: the library only saves compute time, so any failure is logged
+and the command still exits 0 (`--strict` turns failures into a non-zero exit).
+
+```bash
+# Before the data pipeline: fill the input with cached alignments.
+msalib af3 lookup --input-json af_input/job.json --work-dir msa_cache
+
+# ... run AlphaFold 3's data pipeline ...
+
+# Afterwards: give back what this job had to compute.
+msalib af3 contribute --af-input-dir af_input --af-output-dir af_output \
+    --db-version "<reference DB version>" --requester "$USER"
+```
+
+`af3 lookup`
+
+- looks up every protein and RNA chain that has no alignment yet (one batched
+  request per molecule type), downloads and checksum-verifies the hit, and
+  rewrites the input JSON in a single atomic step;
+- never touches a chain that already carries an alignment;
+- for a protein chain sets `unpairedMsa`, an empty `pairedMsa`, and leaves
+  `templates` for AlphaFold 3 to search (or fills them from the library with
+  `--templates`);
+- `--preferred-sources "A, B"` restricts hits to those sources, in that order;
+  by default the first hit is used;
+- `--claim --db-version "…"` registers an in-flight claim for each miss.
+
+`af3 contribute`
+
+- uploads only alignments the job computed itself: chains that had no alignment
+  in `--af-input-dir`;
+- reports `already cached` instead of uploading duplicates;
+- `--templates` also contributes the templates found for protein chains;
+- fulfils claims made by `af3 lookup --claim` and releases unused ones.
+
+Both retry transient failures with a 15–60 s pause (`--max-attempts`,
+`--upload-retries`) and never wait on an interactive sign-in.
+
+### Replacing the shell helpers
+
+`scripts/cache_lookup.sh` and `scripts/cache_upload.sh` are the earlier
+job-side helpers, kept for reference. The equivalents:
+
+| Shell helper | `msalib` |
+| --- | --- |
+| `cache_lookup.sh --input_json F --api_key K --api_url U/v1/query --work_dir D` | `msalib --url U --api-key K af3 lookup --input-json F --work-dir D` |
+| `--preferred_sources "A, B"` | `--preferred-sources "A, B"` (default is now: any source) |
+| `cache_upload.sh --af_input_dir I --af_output_dir O --api_key K --api_base_url U --db_version V --requester R` | `msalib --url U --api-key K af3 contribute --af-input-dir I --af-output-dir O --db-version V --requester R` |
+| `--upload_retries N` | `--upload-retries N` |
+| `-v` / `-s` | `--verbose` / `--quiet` |
+
+Differences: `--db-version` has no built-in default; RNA chains, templates,
+private uploads and claims are supported where the library offers them; one
+request covers all chains instead of one request per chain.
+
+## Administration
+
+`msalib admin` needs an admin credential (an admin API key, or a signed-in
+admin).
+
+```bash
+msalib admin config get
+msalib admin config set token_ttl_seconds=1200
+msalib admin namespaces
+msalib admin sources list
+msalib admin sources update "GDM" --disable
+msalib admin maintenance run
+msalib admin maintenance sweep-ingestions --dry-run
+msalib admin maintenance prune-in-flight --dry-run
+msalib admin similarity status
+msalib admin classification pending-fasta -o pending.fa
+msalib admin classification jobs list --active
+msalib admin auth-cache stats
+msalib admin claims list
+msalib admin ingest --source "GDM" --db-version "…" --file x.a3m --sequence MKT… --osdf-uri osdf:///…
+```
+
+`msalib admin --help` lists everything.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success |
+| 1 | the library refused the request, or something failed |
+| 2 | wrong usage, or no library configured |
+| 3 | no cached entry (`fetch`, and `query --exit-code`) |
+
+## Environment variables
+
+`MSALIB_URL`, `MSALIB_LIBRARY`, `MSALIB_TOKEN`, `MSALIB_TOKEN_FILE`,
+`MSALIB_API_KEY`, `MSALIB_ADMIN_KEY`, `MSALIB_CONDOR_SERVICE`,
+`MSALIB_CA_BUNDLE`, `MSALIB_INSECURE`, `MSALIB_NO_TLS_WARNING`,
+`MSALIB_PELICAN` (path to the pelican client), `MSALIB_CONFIG_DIR`,
+`MSALIB_CACHE_DIR`.
+
+## Development
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
+
+`specs/` holds OpenAPI snapshots of two generations of the library API. They
+are test fixtures only; the client never falls back to them at run time.
