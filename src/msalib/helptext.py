@@ -31,6 +31,16 @@ ROOT_GROUPS = (
 # Flags of the tool itself that make no sense on a subcommand.
 ROOT_ONLY = ("version", "install_completion", "show_completion")
 FORMAT_SHORTHANDS = ("table", "pretty", "csv", "tsv", "json")
+FORMAT_FLAGS = ("output_format", *FORMAT_SHORTHANDS)
+# Commands that set the client up or run a workflow rather than return
+# something from the library. Every other command prints a result, so the
+# output format is listed among its own flags.
+NO_RESULT = ("configure", "config", "login", "logout", "af3", "api")
+
+
+def prints_results(path: list[str]) -> bool:
+    return bool(path) and path[0] not in NO_RESULT
+
 
 # Value placeholders that say more than the value's type would.
 VALUE_NAMES = {
@@ -277,6 +287,14 @@ def _flag_rows(params: list[Any]) -> list[tuple[Text, str]]:
     return rows
 
 
+def _format_rows(root: Any) -> list[tuple[Text, str]]:
+    """The output-format flag and, on one line, its shorthands."""
+    rows = _flag_rows([p for p in root.params if p.name == "output_format"])
+    shorthand = "/".join("--" + name for name in FORMAT_SHORTHANDS)
+    rows.append((Text("      " + shorthand), "Shorthand for --format <name>."))
+    return rows
+
+
 def _first_line(command: Any) -> str:
     text = (getattr(command, "help", None) or "").strip()
     return text.split("\n\n")[0].replace("\n", " ") if text else ""
@@ -300,6 +318,9 @@ def render(
         command = command.commands[name]
     children = getattr(command, "commands", None)
     arguments, flags, inherited = _own_and_inherited(command, root)
+    own_format = not children and prints_results(path)
+    if own_format:
+        inherited = [p for p in inherited if p.name not in FORMAT_FLAGS]
     stream = stream or sys.stdout
     console = Console(file=stream, highlight=False, width=None if stream.isatty() else 100)
 
@@ -353,6 +374,8 @@ def render(
     if visible or command is root:
         heading("Flags")
         rows = _flag_rows(visible)
+        if own_format:
+            rows += _format_rows(root)
         rows.append((Text("  -h, --help"), "Show help for this command."))
         if command is root:
             rows.append((Text("      --version"), "Print the version."))
@@ -365,10 +388,10 @@ def render(
 
     if inherited:
         heading("Inherited flags")
-        rows = _flag_rows([p for p in inherited if p.name not in FORMAT_SHORTHANDS])
-        at = next((i for i, p in enumerate(inherited) if p.name in FORMAT_SHORTHANDS), len(rows))
-        shorthand = "/".join("--" + name for name in FORMAT_SHORTHANDS)
-        rows.insert(at, (Text("      " + shorthand), "Shorthand for --format <name>."))
+        rows = _flag_rows([p for p in inherited if p.name not in FORMAT_FLAGS])
+        if not own_format:
+            at = next((i for i, p in enumerate(inherited) if p.name in FORMAT_FLAGS), len(rows))
+            rows[at:at] = _format_rows(root)
         console.print(_two_columns(rows))
 
     examples = EXAMPLES.get(" ".join(path))

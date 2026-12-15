@@ -135,7 +135,10 @@ def root(
         False, "--refresh-spec", help="Re-read the library's API description first."
     ),
     output_format: Format | None = typer.Option(
-        None, "--format", help="How to print results.", rich_help_panel=OUTPUT_PANEL
+        None,
+        "--format",
+        help="How to print the result (default: table in a terminal, tsv when piped).",
+        rich_help_panel=OUTPUT_PANEL,
     ),
     table: bool = typer.Option(
         False,

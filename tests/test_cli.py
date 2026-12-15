@@ -175,11 +175,28 @@ def test_flags_are_the_commands_own_and_inherited_ones_are_separate(run):
     out = run("query", "-h")[1]
     own, inherited = out.split("Inherited flags")
     assert "--fasta <file>" in own and "--similar" in own and "-h, --help" in own
-    assert "--library" not in own and "--format" not in own and "--db-version" not in out
-    assert "--library <name>" in inherited
-    assert "--format {table|pretty|csv|tsv|json}" in inherited
-    assert "--table/--pretty/--csv/--tsv/--json" in inherited
-    assert "--install-completion" not in inherited
+    assert "--library" not in own and "--db-version" not in out
+    assert "--library <name>" in inherited and "--install-completion" not in inherited
+
+
+def test_format_is_a_flag_of_every_command_that_returns_a_result(run):
+    returning = (
+        ["query"], ["fetch"], ["entries", "list"], ["user", "contributions"], ["stats"],
+        ["upload-status"], ["claims", "create"], ["admin", "sources", "list"],
+    )  # fmt: skip
+    for command in returning:
+        own, rest = run(*command, "-h")[1].split("Inherited flags")
+        inherited = rest.split("\nExamples")[0].split("\nLearn more")[0]
+        assert "--format {table|pretty|csv|tsv|json}" in own, command
+        assert "--table/--pretty/--csv/--tsv/--json" in own
+        assert "--format" not in inherited and "--pretty" not in inherited
+    # commands that set things up keep it with the other inherited flags
+    for command in (["configure"], ["config", "show"], ["login"], ["af3", "lookup"]):
+        own, inherited = run(*command, "-h")[1].split("Inherited flags")
+        assert "--format" not in own and "--format {table|pretty|csv|tsv|json}" in inherited
+    # and it is in the short page shown for a mistake
+    err = run("entries", "list", "--bogus")[2]
+    assert "--format {table|pretty|csv|tsv|json}" in err
 
 
 def test_placeholders_follow_the_conventions(run):
