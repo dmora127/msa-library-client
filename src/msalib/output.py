@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sys
 from collections.abc import Iterable, Sequence
@@ -10,10 +11,17 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 
+FORMATS = ("table", "csv", "json", "pretty")
+
+# CSV is for other programs: values are written whole, not abbreviated.
+_abbreviate = True
+
 
 def human_size(n: int | None) -> str:
     if n is None:
         return "-"
+    if not _abbreviate:
+        return str(n)
     size = float(n)
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if size < 1024 or unit == "TB":
@@ -25,18 +33,47 @@ def human_size(n: int | None) -> str:
 def short_hash(value: str | None, n: int = 12) -> str:
     if not value:
         return "-"
+    if not _abbreviate:
+        return value
     return value if len(value) <= n else value[:n] + "…"
 
 
+def _cell(value: Any) -> str:
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, default=str)
+    return "" if value is None else str(value)
+
+
 class Reporter:
-    def __init__(self, *, json_mode: bool = False, verbose: bool = False, quiet: bool = False):
-        self.json_mode = json_mode
+    """Writes results in one of four formats.
+
+    table   aligned columns (the default)
+    csv     comma-separated, full values, for other programs
+    json    the library's answer as JSON
+    pretty  one block per record, easier to read when rows are wide
+    """
+
+    def __init__(
+        self,
+        *,
+        output: str | None = None,
+        json_mode: bool = False,
+        verbose: bool = False,
+        quiet: bool = False,
+    ):
+        global _abbreviate
+        self.format = output or ("json" if json_mode else "table")
+        _abbreviate = self.format != "csv"
         self.verbose_enabled = verbose
         self.quiet = quiet
         # Piped output is not folded to a terminal width, so it stays greppable.
         self.out = Console(highlight=False, width=None if sys.stdout.isatty() else 10_000)
         self.err = Console(stderr=True, highlight=False, soft_wrap=True)
         self._said: set[str] = set()
+
+    @property
+    def json_mode(self) -> bool:
+        return self.format == "json"
 
     # -- diagnostics (stderr) -------------------------------------------------
     def info(self, message: str) -> None:
@@ -67,24 +104,55 @@ class Reporter:
     def text(self, message: str) -> None:
         self.out.print(message, markup=False)
 
+    def csv(self, columns: Sequence[str], rows: Iterable[Sequence[Any]]) -> None:
+        writer = csv.writer(sys.stdout, lineterminator="\n")
+        writer.writerow(columns)
+        for row in rows:
+            writer.writerow([_cell(cell) for cell in row])
+
     def table(self, columns: Sequence[str], rows: Iterable[Sequence[Any]]) -> None:
+        """A list of records, in the chosen format."""
+        if self.format == "csv":
+            self.csv(columns, rows)
+            return
+        if self.format == "pretty":
+            for number, row in enumerate(rows, 1):
+                if number > 1:
+                    self.out.print()
+                self.record(dict(zip(columns, row, strict=False)), title=f"[{number}]")
+            return
         table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
         for column in columns:
             table.add_column(column, overflow="fold")
         for row in rows:
-            table.add_row(*["-" if cell is None else str(cell) for cell in row])
+            table.add_row(*["-" if cell is None else _cell(cell) for cell in row])
+        self.out.print(table)
+
+    def record(self, data: dict[str, Any], *, title: str | None = None, indent: int = 0) -> None:
+        """One record as aligned 'name  value' lines, skipping empty values."""
+        pad = " " * indent
+        if title:
+            self.out.print(f"{pad}[bold]{_escape(title)}[/bold]")
+        table = Table(show_header=False, box=None, pad_edge=False, padding=(0, 2, 0, 0))
+        table.add_column(style="dim")
+        table.add_column(overflow="fold")
+        for key, value in data.items():
+            if value in (None, "", [], {}):
+                continue
+            table.add_row(f"{pad}  {key}" if title else f"{pad}{key}", _cell(value))
         self.out.print(table)
 
     def fields(self, data: dict[str, Any], keys: Sequence[str] | None = None) -> None:
-        """A two-column key/value listing for a single object."""
+        """A single object, as a two-column key/value listing."""
+        chosen = {key: data.get(key) for key in (keys or list(data))}
+        if self.format == "csv":
+            self.csv(["field", "value"], chosen.items())
+            return
         table = Table(show_header=False, box=None, pad_edge=False)
         table.add_column(style="bold")
         table.add_column(overflow="fold")
-        for key in keys or list(data):
-            value = data.get(key)
-            if isinstance(value, (dict, list)):
-                value = json.dumps(value, default=str)
-            table.add_row(key, "-" if value is None else str(value))
+        for key, value in chosen.items():
+            table.add_row(key, "-" if value is None else _cell(value))
         self.out.print(table)
 
     def result(self, data: Any, render) -> None:

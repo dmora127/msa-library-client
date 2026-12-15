@@ -10,7 +10,7 @@ import typer
 from msalib import __version__
 from msalib.commands import admin, af3, basic, claims, entries, query, upload, user
 from msalib.config import GlobalOptions
-from msalib.errors import EXIT_ERROR, ApiError, MsalibError
+from msalib.errors import EXIT_ERROR, ApiError, MsalibError, UsageError
 from msalib.output import Reporter
 from msalib.state import State
 
@@ -30,6 +30,9 @@ app = typer.Typer(
 # command line; `main` moves them in front of the subcommand.
 _GLOBAL_FLAGS = {
     "--json",
+    "--table",
+    "--csv",
+    "--pretty",
     "--verbose",
     "-v",
     "--quiet",
@@ -100,13 +103,25 @@ def root(
     refresh_spec: bool = typer.Option(
         False, "--refresh-spec", help="Re-read the library's API description first."
     ),
+    table: bool = typer.Option(False, "--table", help="Print results as a table (the default)."),
+    csv: bool = typer.Option(False, "--csv", help="Print results as CSV, with full values."),
     json: bool = typer.Option(False, "--json", help="Print results as JSON."),
+    pretty: bool = typer.Option(
+        False, "--pretty", help="Print results as readable blocks, grouped where it helps."
+    ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="More detail on stderr."),
     quiet: bool = typer.Option(False, "--quiet", help="Errors only."),
     version: bool = typer.Option(
         False, "--version", callback=_version, is_eager=True, help="Print the version and exit."
     ),
 ) -> None:
+    chosen = [
+        name
+        for name, on in (("table", table), ("csv", csv), ("json", json), ("pretty", pretty))
+        if on
+    ]
+    if len(chosen) > 1:
+        raise UsageError(f"Choose one output format, not {' and '.join('--' + c for c in chosen)}.")
     ctx.obj = State(
         GlobalOptions(
             library=library,
@@ -116,7 +131,7 @@ def root(
             token_file=token_file,
             insecure=insecure,
             ca_bundle=ca_bundle,
-            json=json,
+            output=chosen[0] if chosen else "table",
             verbose=verbose,
             quiet=quiet,
             device_login=device_login,

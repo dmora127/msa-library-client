@@ -130,8 +130,27 @@ msalib health
 msalib stats
 ```
 
-Add `--json` to any command for machine-readable output. Global options
-(`--library`, `--url`, `--json`, `--verbose`, …) can go anywhere on the line.
+### Output formats
+
+Every command takes one of:
+
+| Option | Output |
+| --- | --- |
+| `--table` | aligned columns (the default) |
+| `--pretty` | one readable block per record; `query` lists each sequence once with all of its hits together beneath it |
+| `--csv` | comma-separated with a header row and full, unabbreviated values |
+| `--json` | the library's answer as JSON |
+
+```bash
+msalib query --fasta proteins.fa --pretty
+msalib query --fasta proteins.fa --csv > hits.csv
+```
+
+With `--fasta`, results are labelled by each record's name (the header up to
+the first space) rather than by hash.
+
+Global options (`--library`, `--url`, `--json`, `--verbose`, …) can go anywhere
+on the line.
 
 ### When a library is older than the client
 

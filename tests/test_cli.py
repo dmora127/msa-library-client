@@ -225,6 +225,69 @@ def test_fasta_records_are_labelled_by_their_header(library, run, tmp_path):
     assert first_column == [sequence_hash("ACDEFG")[:12] + "…", "sp|P1|KIN_HUMAN", "chainB"]
 
 
+def two_sequences_one_with_two_hits(library, tmp_path):
+    fasta = tmp_path / "in.fa"
+    fasta.write_text(f">kinase\n{SEQ}\n>orphan\nACDE\n")
+    library("new").post("/v1/query").mock(
+        return_value=httpx.Response(
+            200, json=found(hit(source="GDM", n_sequences=7), hit(source="OSG-Generated"))
+        )
+    )
+    return fasta
+
+
+def test_pretty_output_groups_the_hits_of_a_sequence(library, run, tmp_path):
+    fasta = two_sequences_one_with_two_hits(library, tmp_path)
+    code, out, _ = run("query", "--fasta", fasta, "--pretty")
+    assert code == 0
+    lines = [line.rstrip() for line in out.splitlines()]
+    assert lines.count("kinase  2 hits") == 1  # the sequence appears once, hits beneath it
+    assert (
+        lines.index("  1. GDM")
+        < lines.index("  2. OSG-Generated")
+        < lines.index("orphan  no cached entry")
+    )
+    assert f"  hash  {HASH}" in lines
+
+
+def test_csv_output_has_one_row_per_hit_with_full_values(library, run, tmp_path):
+    import csv
+    import io
+
+    fasta = two_sequences_one_with_two_hits(library, tmp_path)
+    code, out, _ = run("query", "--fasta", fasta, "--csv")
+    assert code == 0
+    rows = list(csv.DictReader(io.StringIO(out)))
+    assert [(r["name"], r["found"], r["source"]) for r in rows] == [
+        ("kinase", "True", "GDM"), ("kinase", "True", "OSG-Generated"), ("orphan", "False", ""),
+    ]  # fmt: skip
+    assert rows[0]["seq_hash"] == HASH and rows[0]["size_bytes"] == str(len(A3M))
+
+
+def test_table_is_the_default_and_formats_are_exclusive(library, run, tmp_path):
+    fasta = two_sequences_one_with_two_hits(library, tmp_path)
+    default = run("query", "--fasta", fasta)[1]
+    assert run("query", "--fasta", fasta, "--table")[1] == default
+    assert default.splitlines()[0].split()[:2] == ["sequence", "match"]
+    code, _, err = run("query", "--fasta", fasta, "--csv", "--pretty")
+    assert code == 2 and "one output format" in err
+
+
+def test_other_commands_follow_the_chosen_format(library, run):
+    api = library("new")
+    api.get("/v1/stats").mock(return_value=httpx.Response(200, json={"data": {"species": 3}}))
+    api.get("/v1/entries").mock(
+        return_value=httpx.Response(
+            200, json={"items": [{"seq_hash": HASH, "source": "GDM"}], "next_cursor": None}
+        )
+    )
+    assert run("stats", "--csv")[1] == "field,value\nspecies,3\n"
+    csv_out = run("entries", "list", "--csv")[1]
+    assert csv_out.splitlines()[0].startswith("created,sequence,") and HASH in csv_out
+    pretty = run("entries", "list", "--pretty")[1]
+    assert pretty.splitlines()[0] == "[1]" and "source" in pretty and "GDM" in pretty
+
+
 def test_query_options_newer_than_the_library_are_refused(library, run):
     route = library("old").post("/v1/query").mock(return_value=httpx.Response(200, json=found()))
     code, _, err = run("query", "ACGU", "--molecule-type", "rna")

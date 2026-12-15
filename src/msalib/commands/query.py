@@ -10,7 +10,7 @@ import typer
 from msalib import library, pelican
 from msalib.errors import EXIT_MISS, MsalibError, UsageError
 from msalib.hashing import is_seq_hash, read_fasta
-from msalib.output import human_size, short_hash
+from msalib.output import Reporter, human_size, short_hash
 from msalib.state import get_state
 
 MOLECULE_HELP = "protein, rna or dna (default: protein)."
@@ -57,6 +57,92 @@ def _hit_rows(results: list[dict[str, Any]]) -> list[list[Any]]:
                 ]
             )
     return rows
+
+
+CSV_COLUMNS = [
+    "name", "seq_hash", "found", "match", "percent_identity", "artifact_type", "source",
+    "db_version", "species", "query_name", "n_sequences", "seq_length", "size_bytes",
+    "sha256", "visibility", "entry_id", "osdf_uri",
+]  # fmt: skip
+
+
+def _match(result: dict[str, Any], hit: dict[str, Any]) -> str:
+    return "similar" if hit.get("similarity") else (result.get("match_type") or "exact")
+
+
+def _csv_rows(results: list[dict[str, Any]]) -> list[list[Any]]:
+    """One row per hit, and one row for a sequence with none."""
+    rows = []
+    for result in results:
+        lead = [result.get("name"), result.get("seq_hash")]
+        hits = result.get("hits") or []
+        if not hits:
+            rows.append([*lead, False, *[None] * (len(CSV_COLUMNS) - 3)])
+        for hit in hits:
+            rows.append(
+                [
+                    *lead,
+                    True,
+                    _match(result, hit),
+                    (hit.get("similarity") or {}).get("percent_identity"),
+                    hit.get("artifact_type", "msa"),
+                    hit.get("source"),
+                    hit.get("db_version"),
+                    hit.get("species"),
+                    hit.get("query_name"),
+                    hit.get("n_sequences"),
+                    hit.get("seq_length"),
+                    hit.get("a3m_size_bytes"),
+                    hit.get("a3m_sha256"),
+                    hit.get("visibility", "public"),
+                    hit.get("entry_id"),
+                    hit.get("osdf_uri"),
+                ]
+            )
+    return rows
+
+
+def _print_grouped(reporter: Reporter, results: list[dict[str, Any]]) -> None:
+    """Each sequence once, with all of its hits listed together beneath it."""
+    for number, result in enumerate(results):
+        if number:
+            reporter.out.print()
+        hits = result.get("hits") or []
+        seq_hash = result.get("seq_hash")
+        label = result.get("name") or short_hash(seq_hash)
+        waiting = len(result.get("in_flight") or [])
+        if hits:
+            count = f"{len(hits)} hit{'s' if len(hits) != 1 else ''}"
+        else:
+            count = "no cached entry" + (f" ({waiting} being computed)" if waiting else "")
+        reporter.out.print(f"[bold]{label}[/bold]  [dim]{count}[/dim]", highlight=False)
+        if result.get("name"):
+            reporter.record({"hash": seq_hash}, indent=2)
+        for index, hit in enumerate(hits, 1):
+            similarity = hit.get("similarity") or {}
+            match = _match(result, hit)
+            if similarity:
+                match += (
+                    f", {similarity.get('percent_identity', 0):.1f}% identity"
+                    f", {similarity.get('query_coverage', 0):.0%} of query covered"
+                )
+            reporter.record(
+                {
+                    "match": match,
+                    "kind": f"{hit.get('molecule_type', 'protein')} {hit.get('artifact_type', 'msa')}",
+                    "name": hit.get("query_name"),
+                    "species": hit.get("species"),
+                    "db version": hit.get("db_version"),
+                    "sequences": hit.get("n_sequences"),
+                    "size": human_size(hit.get("a3m_size_bytes")),
+                    "visibility": hit.get("visibility", "public"),
+                    "matched hash": hit.get("seq_hash") if similarity else None,
+                    "entry id": hit.get("entry_id"),
+                    "uri": hit.get("osdf_uri"),
+                },
+                title=f"{index}. {hit.get('source')}",
+                indent=2,
+            )
 
 
 def query(
@@ -106,13 +192,29 @@ def query(
             {"name": name, **result} if name else result
             for result, name in zip(results, labels, strict=True)
         ]
-    state.reporter.result(
-        {"results": results},
-        lambda: state.reporter.table(
-            ["sequence", "match", "kind", "source", "species", "seqs", "size", "visibility", "uri"],
-            _hit_rows(results),
-        ),
-    )
+    reporter = state.reporter
+    if reporter.format == "pretty":
+        _print_grouped(reporter, results)
+    elif reporter.format == "csv":
+        reporter.csv(CSV_COLUMNS, _csv_rows(results))
+    else:
+        reporter.result(
+            {"results": results},
+            lambda: reporter.table(
+                [
+                    "sequence",
+                    "match",
+                    "kind",
+                    "source",
+                    "species",
+                    "seqs",
+                    "size",
+                    "visibility",
+                    "uri",
+                ],
+                _hit_rows(results),
+            ),
+        )
     if exit_code and any(not r.get("found") for r in results):
         raise typer.Exit(EXIT_MISS)
 

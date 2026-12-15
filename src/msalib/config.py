@@ -218,7 +218,7 @@ class GlobalOptions:
     token_file: Path | None = None
     insecure: bool = False
     ca_bundle: Path | None = None
-    json: bool = False
+    output: str = "table"  # table, csv, json or pretty
     verbose: bool = False
     quiet: bool = False
     device_login: bool | None = None  # None: only when run in a terminal

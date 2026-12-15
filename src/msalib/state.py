@@ -15,7 +15,7 @@ from msalib.output import Reporter
 class State:
     def __init__(self, opts: GlobalOptions):
         self.opts = opts
-        self.reporter = Reporter(json_mode=opts.json, verbose=opts.verbose, quiet=opts.quiet)
+        self.reporter = Reporter(output=opts.output, verbose=opts.verbose, quiet=opts.quiet)
         self._settings: Settings | None = None
         self._client: Client | None = None
 
