@@ -148,9 +148,9 @@ def test_body_is_shaped_to_the_contract(old_spec, new_spec):
 
 
 def test_enums_and_required_fields_are_checked(new_spec):
-    with pytest.raises(UsageError, match="not valid for molecule_type"):
+    with pytest.raises(UsageError, match="not valid for --molecule-type. Use protein, rna or dna"):
         new_spec.prepare_body("POST", "/v1/query", {"sequence": "MK", "molecule_type": "lipid"})
-    with pytest.raises(UsageError, match="not valid for artifact_types"):
+    with pytest.raises(UsageError, match="not valid for --artifact"):
         new_spec.prepare_body("POST", "/v1/query", {"sequence": "MK", "artifact_types": ["pdb"]})
     with pytest.raises(UsageError, match="db_version"):
         new_spec.prepare_body("POST", "/v1/uploads/request", {"sequence": "MK"})

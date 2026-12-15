@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-import contextlib
 import copy
+import enum
 import sys
+import traceback
 from pathlib import Path
 from typing import Any
 
 import typer
 
-from msalib import __version__, state
+from msalib import __version__, state, usage
 from msalib.commands import admin, af3, basic, claims, entries, query, upload, user
-from msalib.config import GlobalOptions
+from msalib.config import Config, GlobalOptions
 from msalib.errors import EXIT_ERROR, EXIT_USAGE, ApiError, MsalibError, UsageError
-from msalib.output import FORMATS, Reporter
+from msalib.output import Reporter
 from msalib.state import State
 
 app = typer.Typer(
@@ -53,7 +54,17 @@ _GLOBAL_VALUES = {
     "--ca-bundle",
     "--format",
 }
+PROG = "msalib"
 OUTPUT_PANEL = "Output format"
+
+
+class Format(enum.StrEnum):
+    table = "table"
+    pretty = "pretty"
+    csv = "csv"
+    json = "json"
+
+
 _OUTPUT_OPTIONS = ("output_format", "table", "pretty", "csv", "json")
 
 
@@ -68,8 +79,8 @@ def hoist_global_options(argv: list[str]) -> list[str]:
             break
         if arg in _GLOBAL_FLAGS:
             front.append(arg)
-        elif arg in _GLOBAL_VALUES and i + 1 < len(argv):
-            front.extend([arg, argv[i + 1]])
+        elif arg in _GLOBAL_VALUES:
+            front.extend(argv[i : i + 2])
             i += 1
         elif arg.split("=", 1)[0] in _GLOBAL_VALUES and "=" in arg:
             front.append(arg)
@@ -97,10 +108,14 @@ def root(
     api_key: str | None = typer.Option(None, "--api-key", help="API key for this call."),
     token: str | None = typer.Option(None, "--token", help="Bearer token for this call."),
     token_file: Path | None = typer.Option(
-        None, "--token-file", help="File holding a bearer token."
+        None, "--token-file", exists=True, dir_okay=False, help="File holding a bearer token."
     ),
     ca_bundle: Path | None = typer.Option(
-        None, "--ca-bundle", help="CA certificate(s) to verify the library with."
+        None,
+        "--ca-bundle",
+        exists=True,
+        dir_okay=False,
+        help="CA certificate(s) to verify the library with.",
     ),
     insecure: bool = typer.Option(
         False, "--insecure", help="Do not verify the library's TLS certificate."
@@ -116,11 +131,8 @@ def root(
     refresh_spec: bool = typer.Option(
         False, "--refresh-spec", help="Re-read the library's API description first."
     ),
-    output_format: str | None = typer.Option(
-        None,
-        "--format",
-        help="Output format: table, pretty, csv or json.",
-        rich_help_panel=OUTPUT_PANEL,
+    output_format: Format | None = typer.Option(
+        None, "--format", help="How to print results.", rich_help_panel=OUTPUT_PANEL
     ),
     table: bool = typer.Option(
         False, "--table", help="Same as --format table (the default).", rich_help_panel=OUTPUT_PANEL
@@ -152,9 +164,7 @@ def root(
         if on
     ]
     if output_format is not None:
-        if output_format not in FORMATS:
-            raise UsageError(f"--format is one of: {', '.join(FORMATS)}.")
-        chosen.append(output_format)
+        chosen.append(output_format.value)
     if len(set(chosen)) > 1:
         raise UsageError(f"Choose one output format, not {' and '.join(sorted(set(chosen)))}.")
     ctx.obj = State(
@@ -211,36 +221,56 @@ def build_command() -> Any:
 
     for child in root.commands.values():
         visit(child)
+    usage.tidy_help(root)
     return root
 
 
-def _show_help(ctx: Any) -> None:
-    """Print the help of the command `ctx` belongs to, on stderr."""
-    if ctx is None:
-        return
-    with contextlib.suppress(Exception), contextlib.redirect_stdout(sys.stderr):
-        text = ctx.get_help()
-        if text:
-            sys.stderr.write(text.rstrip() + "\n")
-        sys.stderr.write("\n")
+def _unexpected(exc: Exception, verbose: bool) -> int:
+    """Something this program did not anticipate: say so plainly, no traceback."""
+    if verbose:
+        traceback.print_exception(exc)
+    if isinstance(exc, OSError) and exc.strerror:
+        where = f"{exc.filename}: " if exc.filename else ""
+        Reporter().error(f"{where}{exc.strerror}")
+        return EXIT_ERROR
+    Reporter().error(
+        f"Unexpected failure ({type(exc).__name__}): {exc}",
+        None if verbose else "Run the command again with --verbose for the details.",
+    )
+    return EXIT_ERROR
 
 
 def run(argv: list[str]) -> int:
     """Run the CLI and return its exit status.
 
     A command that is incomplete or invalid is answered with that command's
-    own usage and options, followed by what was wrong.
+    own usage and options, followed by what was wrong and what to type.
     """
     state.current_context = None
+    root = build_command()
+    typed = argv[: argv.index("--")] if "--" in argv else argv
+    if "-h" in typed or "--help" in typed:
+        # Asking for help always works, however incomplete the rest of the line is.
+        text = usage.help_context(root, argv, PROG).get_help()
+        if text:
+            sys.stdout.write(text.rstrip() + "\n")
+        return 0
+    missing = usage.option_missing_its_value(root, argv)
+    if missing:
+        usage.show_help(usage.help_context(root, argv, PROG))
+        message, hint = usage.explain_missing_value(missing, root, argv)
+        if missing == "--library":
+            saved = sorted(Config.load().libraries)
+            hint = f"Saved libraries: {', '.join(saved)}" if saved else "None are saved yet."
+        Reporter().error(message, hint)
+        return EXIT_USAGE
     try:
-        result = build_command().main(
-            args=hoist_global_options(argv), prog_name="msalib", standalone_mode=False
-        )
+        result = root.main(args=hoist_global_options(argv), prog_name=PROG, standalone_mode=False)
     except SystemExit as exc:
         code = exc.code
         return code if isinstance(code, int) else (0 if code is None else EXIT_ERROR)
     except UsageError as exc:
-        _show_help(state.current_context)
+        usage.show_help(state.current_context)
         Reporter().error(exc.message, exc.hint)
         return exc.exit_code
     except MsalibError as exc:
@@ -252,16 +282,15 @@ def run(argv: list[str]) -> int:
     except BrokenPipeError:
         return EXIT_ERROR
     except Exception as exc:
-        # Errors raised by the command-line parser itself (unknown option,
-        # missing argument, bad value) carry the context they occurred in.
+        if type(exc).__name__ == "Abort":
+            sys.stderr.write("\nInterrupted.\n")
+            return 130
         if not hasattr(exc, "format_message"):
-            if type(exc).__name__ == "Abort":
-                sys.stderr.write("\nInterrupted.\n")
-                return 130
-            raise
+            return _unexpected(exc, "--verbose" in argv or "-v" in argv)
+        # Raised by the command-line parser: unknown option, missing value, ...
         if type(exc).__name__ != "NoArgsIsHelpError":  # that one has printed the help itself
-            _show_help(getattr(exc, "ctx", None))
-            Reporter().error(exc.format_message())
+            usage.show_help(usage.help_context(root, argv, PROG))
+            Reporter().error(*usage.explain(exc, root, argv))
         return int(getattr(exc, "exit_code", EXIT_USAGE))
     return result if isinstance(result, int) else 0
 

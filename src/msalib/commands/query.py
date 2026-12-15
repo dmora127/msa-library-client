@@ -153,7 +153,12 @@ def query(
     ctx: typer.Context,
     sequence: str | None = typer.Argument(None, help="A sequence to look up."),
     fasta: Path | None = typer.Option(
-        None, "--fasta", "-f", help="Look up every record of a FASTA file."
+        None,
+        "--fasta",
+        "-f",
+        exists=True,
+        dir_okay=False,
+        help="Look up every record of a FASTA file.",
     ),
     hashes: list[str] = typer.Option([], "--hash", help="Look up by sequence hash (repeatable)."),
     molecule_type: str | None = typer.Option(None, "--molecule-type", "-m", help=MOLECULE_HELP),

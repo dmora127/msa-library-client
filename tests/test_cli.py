@@ -174,7 +174,89 @@ def test_every_command_lists_the_output_formats(library, run):
     assert run("--format=json", "stats")[1] == run("stats", "--json")[1]
     assert run("stats", "--format", "csv", "--csv")[0] == 0  # the same choice twice is fine
     code, _, err = run("stats", "--format", "xml")
-    assert code == 2 and "table, csv, json, pretty" in err
+    assert (
+        code == 2 and err.splitlines()[-1] == "error: --format must be table, pretty, csv or json."
+    )
+
+
+def test_option_without_its_value_says_what_to_give(library, run, tmp_path):
+    library("new")
+    fasta = tmp_path / "in.fa"
+    fasta.write_text(f">a\n{SEQ}\n")
+    for argv in (["query", "--fasta", fasta, "--format"], ["query", "--format", "--fasta", fasta]):
+        code, out, err = run(*argv)
+        assert code == 2 and out == "" and "msalib query" in err
+        assert err.splitlines()[-2:] == [
+            "error: --format needs a value: table, pretty, csv or json.",
+            "For example: --format table",
+        ]
+    code, _, err = run("query", "MK", "--library")
+    assert code == 2 and "--library needs a value" in err
+    assert err.splitlines()[-1] == "Saved libraries: lib"
+    code, _, err = run("query", "--fasta")
+    assert code == 2
+    assert (
+        err.splitlines()[-1]
+        == "error: --fasta needs a value: Look up every record of a FASTA file."
+    )
+
+
+def test_an_option_is_never_taken_as_another_options_value(library, run, tmp_path):
+    library("new")
+    a3m = tmp_path / "x.a3m"
+    a3m.write_text(A3M)
+    code, _, err = run("upload", a3m, "--sequence", SEQ, "--db-version", "--wait")
+    assert code == 2 and err.splitlines()[-1].startswith("error: --db-version needs a value: ")
+    assert run("upload", "--db-version", "-h")[0] == 0
+
+
+def test_query_parameter_choices_are_checked_before_sending(library, run):
+    route = library("new").get("/v1/entries").mock(return_value=httpx.Response(200, json={}))
+    code, _, err = run("entries", "list", "--visibility", "secret")
+    assert code == 2 and not route.called
+    assert err.splitlines()[-1] == (
+        "error: 'secret' is not valid for --visibility. Use public or private."
+    )
+
+
+def test_mistyped_options_get_a_suggestion(run):
+    assert run("query", "MK", "--libary", "x")[2].splitlines()[-2:] == [
+        "error: Unknown option --libary.", "Did you mean --library?",
+    ]  # fmt: skip
+    assert run("entries", "list", "--limt", "3")[2].splitlines()[-1] == "Did you mean --limit?"
+
+
+def test_bad_values_are_reported_against_the_option(library, run, tmp_path):
+    library("new")
+    code, _, err = run("query", "--fasta", tmp_path / "nofile.fa")
+    assert code == 2 and "Traceback" not in err
+    assert err.splitlines()[-1].startswith("error: --fasta: file ")
+    assert run("entries", "list", "-n", "0")[2].splitlines()[-1].startswith("error: --limit: ")
+    code, _, err = run("query", "MK", "-m", "lipid")
+    assert (
+        err.splitlines()[-1]
+        == "error: 'lipid' is not valid for --molecule-type. Use protein, rna or dna."
+    )
+
+
+def test_help_shows_placeholders_not_type_names(run):
+    out = run("query", "-h")[1]
+    assert "<bool>" not in out and "<str>" not in out and "<path>" not in out
+    assert "[SEQUENCE]" in out and "table|pretty|csv|json" in out
+    assert "-h" in out and "PATH" in out
+
+
+def test_unexpected_failures_are_reported_without_a_traceback(library, run, monkeypatch):
+    library("new")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr("msalib.client.Client.call", boom)
+    code, _, err = run("stats")
+    assert code == 1 and "Traceback" not in err
+    assert "Unexpected failure (RuntimeError): kaboom" in err and "--verbose" in err
+    assert "Traceback" in run("stats", "--verbose")[2]
 
 
 def test_incomplete_command_shows_its_own_help(library, run):
@@ -188,13 +270,13 @@ def test_incomplete_command_shows_its_own_help(library, run):
 def test_missing_argument_shows_the_commands_help(run):
     code, _, err = run("upload", "--db-version", "v1")
     assert code == 2 and "msalib upload" in err and "--visibility" in err
-    assert "Missing argument" in err.splitlines()[-1]
+    assert err.splitlines()[-1].startswith("error: Missing FILE: The .a3m alignment")
 
 
 def test_invalid_option_shows_the_commands_help(run):
     code, _, err = run("entries", "list", "--bogus")
     assert code == 2 and "msalib entries list" in err and "--species" in err
-    assert "No such option: --bogus" in err.splitlines()[-1]
+    assert err.splitlines()[-1] == "error: Unknown option --bogus."
 
 
 def test_unknown_command_shows_the_available_commands(run):

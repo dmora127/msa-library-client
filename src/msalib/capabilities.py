@@ -18,6 +18,8 @@ from msalib.errors import NotSupported, UsageError
 
 SPEC_TTL_SECONDS = 3600
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
+# Request fields whose command-line option is not simply the field name.
+FLAG_NAMES = {"artifact_types": "--artifact", "artifact_type": "--artifact", "q": "--search"}
 
 
 @dataclass(frozen=True)
@@ -191,7 +193,12 @@ class Spec:
         self, method: str, path: str, values: dict[str, Any], explicit: set[str] | None = None
     ) -> dict[str, Any]:
         explicit = explicit or set()
-        known = self.query_params(method, path)
+        declared = {
+            p["name"]: self._resolve(p.get("schema"))
+            for p in (self.operation(method, path) or {}).get("parameters") or []
+            if p.get("in") == "query"
+        }
+        known = set(declared)
         params = {}
         for key, value in values.items():
             if value is None:
@@ -202,13 +209,16 @@ class Spec:
                         f"This library does not accept '{key}' on {method.upper()} {path}."
                     )
                 continue
+            self._check_enum(key, value, declared[key])
             params[key] = str(value).lower() if isinstance(value, bool) else value
         return params
 
     def _check_enum(self, key: str, value: Any, schema: dict[str, Any]) -> None:
         allowed = schema.get("enum")
         if allowed and value not in allowed:
-            raise UsageError(f"'{value}' is not valid for {key}; choose one of: {allowed}")
+            flag = FLAG_NAMES.get(key, "--" + key.replace("_", "-"))
+            options = ", ".join(str(a) for a in allowed[:-1]) + f" or {allowed[-1]}"
+            raise UsageError(f"'{value}' is not valid for {flag}. Use {options}.")
         if schema.get("type") == "array" and isinstance(value, list):
             item_schema = self._resolve(schema.get("items"))
             for item in value:

@@ -32,7 +32,12 @@ def upload(
         None, "--sequence", help="The query sequence the file belongs to."
     ),
     fasta: Path | None = typer.Option(
-        None, "--fasta", "-f", help="Single-record FASTA holding that sequence."
+        None,
+        "--fasta",
+        "-f",
+        exists=True,
+        dir_okay=False,
+        help="Single-record FASTA holding that sequence.",
     ),
     seq_hash: str | None = typer.Option(
         None,
