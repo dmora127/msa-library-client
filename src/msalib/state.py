@@ -43,7 +43,14 @@ class State:
         return self._client
 
 
+# The context of the command that is running, so a usage mistake found inside
+# it can be answered with that command's own help.
+current_context: typer.Context | None = None
+
+
 def get_state(ctx: typer.Context) -> State:
+    global current_context
+    current_context = ctx
     state = ctx.obj
     if not isinstance(state, State):  # e.g. a command invoked without the root callback
         state = ctx.obj = State(GlobalOptions())

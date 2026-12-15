@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
+from typing import Any
 
 import typer
 
-from msalib import __version__
+from msalib import __version__, state
 from msalib.commands import admin, af3, basic, claims, entries, query, upload, user
 from msalib.config import GlobalOptions
-from msalib.errors import EXIT_ERROR, ApiError, MsalibError, UsageError
+from msalib.errors import EXIT_ERROR, EXIT_USAGE, ApiError, MsalibError, UsageError
 from msalib.output import Reporter
 from msalib.state import State
 
@@ -150,12 +152,33 @@ app.add_typer(af3.app, name="af3")
 app.add_typer(admin.app, name="admin")
 
 
+def _show_help(ctx: Any) -> None:
+    """Print the help of the command `ctx` belongs to, on stderr."""
+    if ctx is None:
+        return
+    with contextlib.suppress(Exception), contextlib.redirect_stdout(sys.stderr):
+        text = ctx.get_help()
+        if text:
+            sys.stderr.write(text.rstrip() + "\n")
+        sys.stderr.write("\n")
+
+
 def run(argv: list[str]) -> int:
+    """Run the CLI and return its exit status.
+
+    A command that is incomplete or invalid is answered with that command's
+    own usage and options, followed by what was wrong.
+    """
+    state.current_context = None
     try:
-        app(args=hoist_global_options(argv))
-    except SystemExit as exc:  # how the command-line layer reports its own outcome
+        result = app(args=hoist_global_options(argv), prog_name="msalib", standalone_mode=False)
+    except SystemExit as exc:
         code = exc.code
         return code if isinstance(code, int) else (0 if code is None else EXIT_ERROR)
+    except UsageError as exc:
+        _show_help(state.current_context)
+        Reporter().error(exc.message, exc.hint)
+        return exc.exit_code
     except MsalibError as exc:
         Reporter().error(str(exc) if isinstance(exc, ApiError) else exc.message, exc.hint)
         return exc.exit_code
@@ -164,7 +187,19 @@ def run(argv: list[str]) -> int:
         return 130
     except BrokenPipeError:
         return EXIT_ERROR
-    return 0
+    except Exception as exc:
+        # Errors raised by the command-line parser itself (unknown option,
+        # missing argument, bad value) carry the context they occurred in.
+        if not hasattr(exc, "format_message"):
+            if type(exc).__name__ == "Abort":
+                sys.stderr.write("\nInterrupted.\n")
+                return 130
+            raise
+        if type(exc).__name__ != "NoArgsIsHelpError":  # that one has printed the help itself
+            _show_help(getattr(exc, "ctx", None))
+            Reporter().error(exc.format_message())
+        return int(getattr(exc, "exit_code", EXIT_USAGE))
+    return result if isinstance(result, int) else 0
 
 
 def main() -> None:

@@ -151,6 +151,56 @@ def test_login_is_refused_by_a_key_only_library(library, run):
 
 
 # ---------------------------------------------------------------------------
+# help on incomplete or invalid commands
+# ---------------------------------------------------------------------------
+
+
+def test_help_flag_shows_only_that_commands_options(run):
+    code, out, _ = run("query", "--help")
+    assert code == 0 and "msalib query" in out and "--fasta" in out and "--similar" in out
+    assert "--db-version" not in out and "--library" not in out
+    assert run("upload", "-h")[1].count("--db-version") == 1
+
+
+def test_incomplete_command_shows_its_own_help(library, run):
+    library("new")
+    code, out, err = run("query")
+    assert code == 2 and out == ""
+    assert "msalib query" in err and "--fasta" in err and "--db-version" not in err
+    assert err.rstrip().endswith("Give a sequence, a FASTA file, or at least one hash.")
+
+
+def test_missing_argument_shows_the_commands_help(run):
+    code, _, err = run("upload", "--db-version", "v1")
+    assert code == 2 and "msalib upload" in err and "--visibility" in err
+    assert "Missing argument" in err.splitlines()[-1]
+
+
+def test_invalid_option_shows_the_commands_help(run):
+    code, _, err = run("entries", "list", "--bogus")
+    assert code == 2 and "msalib entries list" in err and "--species" in err
+    assert "No such option: --bogus" in err.splitlines()[-1]
+
+
+def test_unknown_command_shows_the_available_commands(run):
+    code, _, err = run("admin", "sources", "frobnicate")
+    assert code == 2 and "msalib admin sources" in err and "update" in err
+    assert "frobnicate" in err.splitlines()[-1]
+
+
+def test_bare_group_shows_its_commands_once(run):
+    code, out, err = run("admin", "sources")
+    assert code == 2 and (out + err).count("Usage:") == 1 and "update" in out + err
+
+
+def test_errors_that_are_not_about_usage_show_no_help(library, run):
+    library("old")
+    code, _, err = run("entries", "list")
+    assert code == 1 and "Usage:" not in err
+    assert "Usage:" not in run("stats", "--library", "nope")[2]
+
+
+# ---------------------------------------------------------------------------
 # query / fetch
 # ---------------------------------------------------------------------------
 
