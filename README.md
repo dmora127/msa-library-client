@@ -19,6 +19,12 @@ uv tool install git+ssh://git@github.com/dmora127/msa-library-client.git
 uv sync && uv run msalib --help
 ```
 
+### Tab completion
+
+```bash
+msalib --install-completion    # then open a new shell
+```
+
 ## Configure
 
 The client knows nothing about any particular library until you give it a URL.

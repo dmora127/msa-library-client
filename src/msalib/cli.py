@@ -21,7 +21,7 @@ app = typer.Typer(
         "AlphaFold 3 alignments.\n\nStart with:  msalib configure <LIBRARY_URL>"
     ),
     no_args_is_help=True,
-    add_completion=False,
+    add_completion=True,
     context_settings={"help_option_names": ["-h", "--help"]},
     pretty_exceptions_enable=False,
 )
