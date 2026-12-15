@@ -162,6 +162,21 @@ def test_help_flag_shows_only_that_commands_options(run):
     assert run("upload", "-h")[1].count("--db-version") == 1
 
 
+def test_every_command_lists_the_output_formats(library, run):
+    for command in (["query"], ["entries", "list"], ["admin", "sources", "list"]):
+        out = run(*command, "-h")[1]
+        assert "Output format" in out and "--format" in out and "--pretty" in out
+    api = library("new")
+    api.get("/v1/stats").mock(return_value=httpx.Response(200, json={"data": {"species": 3}}))
+    assert (
+        run("stats", "--format", "csv")[1] == run("stats", "--csv")[1] == "field,value\nspecies,3\n"
+    )
+    assert run("--format=json", "stats")[1] == run("stats", "--json")[1]
+    assert run("stats", "--format", "csv", "--csv")[0] == 0  # the same choice twice is fine
+    code, _, err = run("stats", "--format", "xml")
+    assert code == 2 and "table, csv, json, pretty" in err
+
+
 def test_incomplete_command_shows_its_own_help(library, run):
     library("new")
     code, out, err = run("query")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from msalib import __version__, state
 from msalib.commands import admin, af3, basic, claims, entries, query, upload, user
 from msalib.config import GlobalOptions
 from msalib.errors import EXIT_ERROR, EXIT_USAGE, ApiError, MsalibError, UsageError
-from msalib.output import Reporter
+from msalib.output import FORMATS, Reporter
 from msalib.state import State
 
 app = typer.Typer(
@@ -43,7 +44,17 @@ _GLOBAL_FLAGS = {
     "--no-device-login",
     "--refresh-spec",
 }
-_GLOBAL_VALUES = {"--library", "--url", "--api-key", "--token", "--token-file", "--ca-bundle"}
+_GLOBAL_VALUES = {
+    "--library",
+    "--url",
+    "--api-key",
+    "--token",
+    "--token-file",
+    "--ca-bundle",
+    "--format",
+}
+OUTPUT_PANEL = "Output format"
+_OUTPUT_OPTIONS = ("output_format", "table", "pretty", "csv", "json")
 
 
 def hoist_global_options(argv: list[str]) -> list[str]:
@@ -105,11 +116,29 @@ def root(
     refresh_spec: bool = typer.Option(
         False, "--refresh-spec", help="Re-read the library's API description first."
     ),
-    table: bool = typer.Option(False, "--table", help="Print results as a table (the default)."),
-    csv: bool = typer.Option(False, "--csv", help="Print results as CSV, with full values."),
-    json: bool = typer.Option(False, "--json", help="Print results as JSON."),
+    output_format: str | None = typer.Option(
+        None,
+        "--format",
+        help="Output format: table, pretty, csv or json.",
+        rich_help_panel=OUTPUT_PANEL,
+    ),
+    table: bool = typer.Option(
+        False, "--table", help="Same as --format table (the default).", rich_help_panel=OUTPUT_PANEL
+    ),
     pretty: bool = typer.Option(
-        False, "--pretty", help="Print results as readable blocks, grouped where it helps."
+        False,
+        "--pretty",
+        help="Same as --format pretty: readable blocks, grouped where it helps.",
+        rich_help_panel=OUTPUT_PANEL,
+    ),
+    csv: bool = typer.Option(
+        False,
+        "--csv",
+        help="Same as --format csv: comma-separated, full values.",
+        rich_help_panel=OUTPUT_PANEL,
+    ),
+    json: bool = typer.Option(
+        False, "--json", help="Same as --format json.", rich_help_panel=OUTPUT_PANEL
     ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="More detail on stderr."),
     quiet: bool = typer.Option(False, "--quiet", help="Errors only."),
@@ -122,8 +151,12 @@ def root(
         for name, on in (("table", table), ("csv", csv), ("json", json), ("pretty", pretty))
         if on
     ]
-    if len(chosen) > 1:
-        raise UsageError(f"Choose one output format, not {' and '.join('--' + c for c in chosen)}.")
+    if output_format is not None:
+        if output_format not in FORMATS:
+            raise UsageError(f"--format is one of: {', '.join(FORMATS)}.")
+        chosen.append(output_format)
+    if len(set(chosen)) > 1:
+        raise UsageError(f"Choose one output format, not {' and '.join(sorted(set(chosen)))}.")
     ctx.obj = State(
         GlobalOptions(
             library=library,
@@ -152,6 +185,35 @@ app.add_typer(af3.app, name="af3")
 app.add_typer(admin.app, name="admin")
 
 
+def build_command() -> Any:
+    """The runnable command tree.
+
+    The output-format options belong to the root command, and `run` moves
+    them there wherever they are typed. So that each command's help lists
+    them too, a display-only copy is added to every command that prints
+    results.
+    """
+    root = typer.main.get_command(app)
+    shown = []
+    for param in root.params:
+        if param.name in _OUTPUT_OPTIONS:
+            twin = copy.copy(param)
+            twin.expose_value = False
+            shown.append(twin)
+
+    def visit(command: Any) -> None:
+        children = getattr(command, "commands", None)
+        if children is None:
+            command.params.extend(shown)
+            return
+        for child in children.values():
+            visit(child)
+
+    for child in root.commands.values():
+        visit(child)
+    return root
+
+
 def _show_help(ctx: Any) -> None:
     """Print the help of the command `ctx` belongs to, on stderr."""
     if ctx is None:
@@ -171,7 +233,9 @@ def run(argv: list[str]) -> int:
     """
     state.current_context = None
     try:
-        result = app(args=hoist_global_options(argv), prog_name="msalib", standalone_mode=False)
+        result = build_command().main(
+            args=hoist_global_options(argv), prog_name="msalib", standalone_mode=False
+        )
     except SystemExit as exc:
         code = exc.code
         return code if isinstance(code, int) else (0 if code is None else EXIT_ERROR)

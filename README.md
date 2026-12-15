@@ -132,7 +132,7 @@ msalib stats
 
 ### Output formats
 
-Every command takes one of:
+Every command takes `--format table|pretty|csv|json`, or the matching shorthand:
 
 | Option | Output |
 | --- | --- |

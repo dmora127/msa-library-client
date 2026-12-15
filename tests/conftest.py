@@ -38,6 +38,7 @@ def isolated_home(tmp_path, monkeypatch):
         "CA_BUNDLE",
         "CONDOR_SERVICE",
         "PELICAN",
+        "NO_TLS_WARNING",
     ):
         monkeypatch.delenv(f"MSALIB_{name}", raising=False)
     monkeypatch.delenv("_CONDOR_CREDS", raising=False)
