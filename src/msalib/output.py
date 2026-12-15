@@ -13,6 +13,13 @@ from rich.table import Table
 
 FORMATS = ("table", "csv", "json", "pretty")
 
+# Colours (only used when writing to a terminal).
+LABEL_STYLE = "cyan"  # field names
+HEADER_STYLE = "bold cyan"  # table column headings
+TITLE_STYLE = "bold"  # the heading of a record
+FOUND_STYLE = "green"
+MISSING_STYLE = "yellow"
+
 # CSV is for other programs: values are written whole, not abbreviated.
 _abbreviate = True
 
@@ -121,7 +128,7 @@ class Reporter:
                     self.out.print()
                 self.record(dict(zip(columns, row, strict=False)), title=f"[{number}]")
             return
-        table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+        table = Table(show_header=True, header_style=HEADER_STYLE, box=None, pad_edge=False)
         for column in columns:
             table.add_column(column, overflow="fold")
         for row in rows:
@@ -132,9 +139,9 @@ class Reporter:
         """One record as aligned 'name  value' lines, skipping empty values."""
         pad = " " * indent
         if title:
-            self.out.print(f"{pad}[bold]{_escape(title)}[/bold]")
+            self.out.print(f"{pad}[{TITLE_STYLE}]{_escape(title)}[/{TITLE_STYLE}]")
         table = Table(show_header=False, box=None, pad_edge=False, padding=(0, 2, 0, 0))
-        table.add_column(style="dim")
+        table.add_column(style=LABEL_STYLE)
         table.add_column(overflow="fold")
         for key, value in data.items():
             if value in (None, "", [], {}):
@@ -149,7 +156,7 @@ class Reporter:
             self.csv(["field", "value"], chosen.items())
             return
         table = Table(show_header=False, box=None, pad_edge=False)
-        table.add_column(style="bold")
+        table.add_column(style=LABEL_STYLE)
         table.add_column(overflow="fold")
         for key, value in chosen.items():
             table.add_row(key, "-" if value is None else _cell(value))
