@@ -859,3 +859,144 @@ def test_every_operation_is_reachable_from_a_command(new_spec):
     described = {(o.method, o.path) for o in new_spec.operations()} - NOT_FOR_CLIENTS
     missing = {op for op in described if op not in used and op[1] not in paths}
     assert not missing, f"no command calls: {sorted(missing)}"
+
+
+# ---------------------------------------------------------------------------
+# admin downtime
+# ---------------------------------------------------------------------------
+def downtime(**over):
+    return {
+        "id": "dt-1",
+        "match": {"path": "/v1/uploads/*", "methods": ["POST"]},
+        "status_code": 503,
+        "message": "Uploads are paused.",
+        "retry_after_seconds": None,
+        "starts_at": None,
+        "ends_at": "2027-01-05T10:00:00Z",
+        "allow_admins": False,
+        "state": "active",
+        "matched_routes": ["POST /v1/uploads/request"],
+        **over,
+    }
+
+
+def test_downtime_list_shows_each_declaration_and_a_broken_file(library, run):
+    api = library("new", admin_key="adm")
+    route = api.get("/v1/admin/routes/downtime").mock(
+        return_value=httpx.Response(
+            200,
+            json={"downtimes": [downtime()], "store": {"file": "/d.json", "error": "bad json"}},
+        )
+    )
+    code, out, err = run("admin", "downtime", "list", "--state", "active", "--tsv")
+    assert code == 0 and "the downtime file /d.json is invalid: bad json" in err
+    assert out.split("\t")[:4] == ["dt-1", "active", "POST /v1/uploads/*", "503"]
+    assert dict(route.calls.last.request.url.params) == {"state": "active"}
+    assert route.calls.last.request.headers["x-api-key"] == "adm"
+    code, out, _ = run("admin", "downtime", "list", "--json")
+    assert json.loads(out)["downtimes"][0]["id"] == "dt-1"
+    assert run("admin", "downtime", "list", "--state", "soon")[0] == 2
+
+    route.mock(return_value=httpx.Response(200, json={"downtimes": [], "store": {"file": "f"}}))
+    assert "No downtimes declared." in run("admin", "downtime", "list", "--table")[2]
+
+
+def test_downtime_create_asks_first_and_sends_only_what_was_given(library, run):
+    api = library("new", admin_key="adm")
+    route = api.post("/v1/admin/routes/downtime").mock(
+        return_value=httpx.Response(201, json=downtime())
+    )
+    args = ("admin", "downtime", "create", "/v1/uploads/*", "--message", "Uploads are paused.")
+    code, _, err = run(*args)
+    assert code == 2 and "Take any /v1/uploads/* down now, until it is ended?" in err
+    assert not route.called
+
+    code, out, err = run(*args, "--yes")
+    assert code == 0 and "Declared downtime dt-1." in err and "POST /v1/uploads/request" in out
+    assert body_of(route) == {"match": {"path": "/v1/uploads/*"}, "message": "Uploads are paused."}
+
+    code, _, _ = run(
+        *args, "--method", "post", "--status-code", "429", "--retry-after", "600",
+        "--starts-at", "2027-01-05T08:00Z", "--ends-at", "2027-01-05T10:00:00+02:00",
+        "--allow-admins", "--note", "disk swap", "--id", "swap", "-y",
+    )  # fmt: skip
+    assert code == 0 and body_of(route) == {
+        "match": {"path": "/v1/uploads/*", "methods": ["POST"]},
+        "message": "Uploads are paused.",
+        "status_code": 429,
+        "retry_after_seconds": 600,
+        "starts_at": "2027-01-05T08:00:00Z",
+        "ends_at": "2027-01-05T08:00:00Z",
+        "allow_admins": True,
+        "note": "disk swap",
+        "id": "swap",
+    }
+    code, _, err = run(*args, "--ends-at", "tomorrow", "-y")
+    assert code == 2 and "'tomorrow' is not a time --ends-at understands." in err
+
+
+def test_downtime_times_can_be_offsets_from_now(library, run):
+    from datetime import UTC, datetime
+
+    api = library("new", admin_key="adm")
+    route = api.post("/v1/admin/routes/downtime").mock(
+        return_value=httpx.Response(201, json=downtime())
+    )
+    before = datetime.now(UTC)
+    assert run("admin", "downtime", "create", "/x", "-m", "m", "--ends-at", "+2h", "-y")[0] == 0
+    ends = datetime.fromisoformat(body_of(route)["ends_at"])
+    assert 7190 <= (ends - before).total_seconds() <= 7210
+
+
+def test_downtime_update_end_and_delete(library, run):
+    api = library("new", admin_key="adm")
+    patch = api.patch("/v1/admin/routes/downtime/dt-1").mock(
+        return_value=httpx.Response(200, json=downtime(state="expired"))
+    )
+    delete = api.delete("/v1/admin/routes/downtime/dt-1").mock(return_value=httpx.Response(204))
+
+    code, _, err = run(
+        "admin", "downtime", "update", "dt-1", "--message", "Back soon.",
+        "--no-allow-admins", "--clear", "ends-at", "--clear", "note",
+    )  # fmt: skip
+    assert code == 0 and "Updated downtime dt-1." in err
+    assert body_of(patch) == {
+        "message": "Back soon.",
+        "allow_admins": False,
+        "ends_at": None,
+        "note": None,
+    }
+    assert run("admin", "downtime", "update", "dt-1")[0] == 2
+    assert run("admin", "downtime", "update", "dt-1", "--clear", "message")[0] == 2
+    assert run("admin", "downtime", "update", "dt-1", "--method", "GET")[0] == 2
+    code, _, err = run("admin", "downtime", "update", "dt-1", "--note", "x", "--clear", "note")
+    assert code == 2 and "contradicts" in err
+
+    code, _, err = run("admin", "downtime", "end", "dt-1")
+    assert code == 0 and "Ended downtime dt-1." in err
+    assert list(body_of(patch)) == ["ends_at"] and body_of(patch)["ends_at"].endswith("Z")
+
+    assert run("admin", "downtime", "delete", "dt-1")[0] == 2 and not delete.called
+    code, _, err = run("admin", "downtime", "delete", "dt-1", "--yes")
+    assert code == 0 and delete.called and "Deleted dt-1." in err
+
+
+def test_downtime_is_refused_where_the_library_lacks_it(library, run):
+    library("old", admin_key="adm")
+    code, _, err = run("admin", "downtime", "list")
+    assert code == 1 and "not supported" in err.lower()
+    assert run("admin", "downtime", "create", "/x", "-m", "m", "-y")[0] == 1
+
+
+def test_a_route_that_is_down_is_reported_at_once_with_its_message(library, run):
+    api = library("new")
+    route = api.get("/v1/stats").mock(
+        return_value=httpx.Response(
+            503,
+            headers={"retry-after": "3600"},
+            json={"error": {"code": "downtime", "message": "Back at 10:00."}},
+        )
+    )
+    code, _, err = run("stats")
+    assert code == 1 and route.call_count == 1
+    assert "Back at 10:00." in err and "retry in 3600 s" in err

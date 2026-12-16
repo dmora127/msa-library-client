@@ -78,6 +78,16 @@ VALUE_NAMES = {
     "token_file": "file",
     "ca_bundle": "file",
     "claims_file": "file",
+    "downtime_id": "id",
+    "message": "text",
+    "note": "text",
+    "status_code": "code",
+    "retry_after": "seconds",
+    "starts_at": "time",
+    "ends_at": "time",
+    "method": "method",
+    "only": "state",
+    "clear": "field",
 }
 
 EXAMPLES: dict[str, tuple[str, ...]] = {
@@ -170,6 +180,20 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
     ),
     "admin config set": ("msalib admin config set token_ttl_seconds=1200",),
     "admin sources update": ('msalib admin sources update "GDM" --disable',),
+    "admin downtime": (
+        "msalib admin downtime list --state active",
+        """msalib admin downtime create '/v1/uploads/*' --message "Uploads are paused." --ends-at +2h""",
+        "msalib admin downtime end <id>",
+    ),
+    "admin downtime create": (
+        """msalib admin downtime create '/v1/uploads/*' --message "Uploads are paused for maintenance." --ends-at +2h""",
+        """msalib admin downtime create '/v2/query' --method POST --message "Similarity search is being rebuilt." \\
+    --starts-at 2027-01-05T08:00 --ends-at 2027-01-05T10:00 --retry-after 600 --allow-admins""",
+    ),
+    "admin downtime update": (
+        "msalib admin downtime update <id> --ends-at +1h",
+        "msalib admin downtime update <id> --clear ends-at",
+    ),
 }
 
 

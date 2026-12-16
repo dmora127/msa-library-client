@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,9 @@ classification_app = typer.Typer(help="Species / name classification.", no_args_
 jobs_app = typer.Typer(help="Classification jobs.", no_args_is_help=True)
 auth_cache_app = typer.Typer(help="The library's cache of verified tokens.", no_args_is_help=True)
 claims_app = typer.Typer(help="In-flight claims, with their owners.", no_args_is_help=True)
+downtime_app = typer.Typer(
+    help="Take routes of the library down for a while, with a message.", no_args_is_help=True
+)
 
 app.add_typer(config_app, name="config")
 app.add_typer(sources_app, name="sources")
@@ -32,6 +37,7 @@ app.add_typer(classification_app, name="classification")
 classification_app.add_typer(jobs_app, name="jobs")
 app.add_typer(auth_cache_app, name="auth-cache")
 app.add_typer(claims_app, name="claims")
+app.add_typer(downtime_app, name="downtime")
 
 
 def _show(state: State, result: Any) -> None:
@@ -651,4 +657,231 @@ def claims_delete(
     )
     state.reporter.result(
         {"deleted": claim_id}, lambda: state.reporter.success(f"Deleted {claim_id}.")
+    )
+
+
+# -- downtime -----------------------------------------------------------------
+
+DOWNTIME = "/v1/admin/routes/downtime"
+DOWNTIME_ONE = "/v1/admin/routes/downtime/{downtime_id}"
+WHEN = "An ISO time (local unless it carries a zone), 'now', or an offset such as +30m, +2h, +1d."
+_OFFSET = re.compile(r"^\+(\d+)([smhd])$")
+_UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
+CLEARABLE = {
+    "retry-after": "retry_after_seconds",
+    "starts-at": "starts_at",
+    "ends-at": "ends_at",
+    "note": "note",
+}
+
+
+def _when(value: str | None, flag: str) -> str | None:
+    """A time given on the command line, as the UTC timestamp the library takes."""
+    if value is None:
+        return None
+    text = value.strip()
+    offset = _OFFSET.match(text)
+    if text.lower() == "now":
+        moment = datetime.now(UTC)
+    elif offset:
+        moment = datetime.now(UTC) + timedelta(**{_UNITS[offset[2]]: int(offset[1])})
+    else:
+        try:
+            moment = datetime.fromisoformat(text)
+        except ValueError:
+            raise UsageError(
+                f"'{value}' is not a time {flag} understands.",
+                hint="Use e.g. 2027-01-05T08:00, 2027-01-05T14:00Z, now or +2h.",
+            ) from None
+        moment = moment.astimezone(UTC)  # no zone given: the local one
+    return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _match(path: str | None, methods: list[str]) -> dict[str, Any] | None:
+    if path is None:
+        return None
+    return {"path": path, **({"methods": [m.upper() for m in methods]} if methods else {})}
+
+
+def _routes(downtime: dict[str, Any]) -> str:
+    match = downtime.get("match") or {}
+    methods = ",".join(match.get("methods") or []) or "any"
+    return f"{methods} {match.get('path', '')}"
+
+
+def _show_downtime(state: State, downtime: dict[str, Any], done: str) -> None:
+    def render() -> None:
+        state.reporter.success(done)
+        state.reporter.fields({**downtime, "match": _routes(downtime)})
+
+    state.reporter.result(downtime, render)
+
+
+@downtime_app.command("list")
+def downtime_list(
+    ctx: typer.Context,
+    only: str | None = typer.Option(
+        None, "--state", help="Only downtimes in this state: scheduled, active or expired."
+    ),
+) -> None:
+    """List the declared downtimes; the first active one matching a route wins."""
+    state, result = _call(ctx, "GET", DOWNTIME, params={"state": only}, explicit={"state"})
+    store = result.get("store") or {}
+    if store.get("error"):
+        state.reporter.warn(f"the downtime file {store.get('file')} is invalid: {store['error']}")
+    downtimes = result.get("downtimes") or []
+    state.reporter.result(
+        result,
+        lambda: state.reporter.table(
+            ["id", "state", "routes", "answer", "starts", "ends", "admins pass", "message"],
+            [
+                [
+                    d.get("id"),
+                    d.get("state"),
+                    _routes(d),
+                    d.get("status_code"),
+                    short_time(d.get("starts_at")),
+                    short_time(d.get("ends_at")),
+                    d.get("allow_admins"),
+                    d.get("message"),
+                ]
+                for d in downtimes
+            ],
+            empty="No downtimes declared.",
+        ),
+    )
+
+
+@downtime_app.command("create")
+def downtime_create(
+    ctx: typer.Context,
+    path: str = typer.Argument(..., help="The route pattern to take down, e.g. '/v1/uploads/*'."),
+    message: str = typer.Option(..., "--message", "-m", help="What callers are told."),
+    method: list[str] = typer.Option(
+        [], "--method", help="Only this HTTP method; repeat for more (default: every method)."
+    ),
+    status_code: int | None = typer.Option(
+        None, "--status-code", min=400, max=599, help="HTTP status to answer with (default 503)."
+    ),
+    retry_after: int | None = typer.Option(
+        None, "--retry-after", min=1, help="Seconds callers are told to wait before retrying."
+    ),
+    starts_at: str | None = typer.Option(
+        None, "--starts-at", help=f"When it begins (default: now). {WHEN}"
+    ),
+    ends_at: str | None = typer.Option(
+        None, "--ends-at", help=f"When it ends (default: until ended). {WHEN}"
+    ),
+    allow_admins: bool = typer.Option(
+        False, "--allow-admins", help="Let admins through while it is active."
+    ),
+    note: str | None = typer.Option(None, "--note", help="A note for other admins."),
+    downtime_id: str | None = typer.Option(
+        None, "--id", help="An id of your choosing (default: the library picks one)."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+) -> None:
+    """Declare a downtime: matching routes answer with the message instead of working."""
+    state = get_state(ctx)
+    body = {
+        "match": _match(path, method),
+        "message": message,
+        "status_code": status_code,
+        "retry_after_seconds": retry_after,
+        "starts_at": _when(starts_at, "--starts-at"),
+        "ends_at": _when(ends_at, "--ends-at"),
+        "allow_admins": allow_admins or None,
+        "note": note,
+        "id": downtime_id,
+    }
+    state.client().spec.require("POST", DOWNTIME)
+    begins = f"from {body['starts_at']}" if body["starts_at"] else "now"
+    until = f"until {body['ends_at']}" if body["ends_at"] else "until it is ended"
+    confirm(state, f"Take {_routes(body)} down {begins}, {until}?", yes=yes)
+    _, result = _call(ctx, "POST", DOWNTIME, json=body)
+    _show_downtime(state, result, f"Declared downtime {result.get('id')}.")
+
+
+@downtime_app.command("update")
+def downtime_update(
+    ctx: typer.Context,
+    downtime_id: str = typer.Argument(..., help="The downtime id."),
+    path: str | None = typer.Option(None, "--path", help="A new route pattern."),
+    method: list[str] = typer.Option(
+        [], "--method", help="With --path: only this HTTP method; repeat for more."
+    ),
+    message: str | None = typer.Option(None, "--message", "-m", help="What callers are told."),
+    status_code: int | None = typer.Option(
+        None, "--status-code", min=400, max=599, help="HTTP status to answer with."
+    ),
+    retry_after: int | None = typer.Option(
+        None, "--retry-after", min=1, help="Seconds callers are told to wait before retrying."
+    ),
+    starts_at: str | None = typer.Option(None, "--starts-at", help=f"When it begins. {WHEN}"),
+    ends_at: str | None = typer.Option(None, "--ends-at", help=f"When it ends. {WHEN}"),
+    allow_admins: bool | None = typer.Option(
+        None, "--allow-admins/--no-allow-admins", help="Whether admins are let through."
+    ),
+    note: str | None = typer.Option(None, "--note", help="A note for other admins."),
+    clear: list[str] = typer.Option(
+        [], "--clear", help="Unset a value: retry-after, starts-at, ends-at or note. Repeatable."
+    ),
+) -> None:
+    """Change a downtime, e.g. extend it with --ends-at. Only what you give is changed."""
+    if method and path is None:
+        raise UsageError("--method needs --path: the two are replaced together.")
+    body: dict[str, Any] = {
+        "match": _match(path, method),
+        "message": message,
+        "status_code": status_code,
+        "retry_after_seconds": retry_after,
+        "starts_at": _when(starts_at, "--starts-at"),
+        "ends_at": _when(ends_at, "--ends-at"),
+        "allow_admins": allow_admins,
+        "note": note,
+    }
+    body = {k: v for k, v in body.items() if v is not None}
+    for name in clear:
+        if name not in CLEARABLE:
+            raise UsageError(
+                f"'{name}' is not valid for --clear. Use {', '.join(CLEARABLE)}.",
+            )
+        if CLEARABLE[name] in body:
+            raise UsageError(f"--clear {name} contradicts the new value given for it.")
+        body[CLEARABLE[name]] = None
+    if not body:
+        raise UsageError("Nothing to change: give at least one flag.")
+    state, result = _call(
+        ctx, "PATCH", DOWNTIME_ONE, path_params={"downtime_id": downtime_id}, json=body, shape=False
+    )
+    _show_downtime(state, result, f"Updated downtime {downtime_id}.")
+
+
+@downtime_app.command("end")
+def downtime_end(
+    ctx: typer.Context, downtime_id: str = typer.Argument(..., help="The downtime id.")
+) -> None:
+    """End a downtime now; it stays listed as expired."""
+    state, result = _call(
+        ctx,
+        "PATCH",
+        DOWNTIME_ONE,
+        path_params={"downtime_id": downtime_id},
+        json={"ends_at": _when("now", "")},
+        shape=False,
+    )
+    _show_downtime(state, result, f"Ended downtime {downtime_id}.")
+
+
+@downtime_app.command("delete")
+def downtime_delete(
+    ctx: typer.Context,
+    downtime_id: str = typer.Argument(..., help="The downtime id."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+) -> None:
+    """Remove a downtime declaration altogether."""
+    confirm(get_state(ctx), f"Delete downtime {downtime_id}?", yes=yes)
+    state, _ = _call(ctx, "DELETE", DOWNTIME_ONE, path_params={"downtime_id": downtime_id})
+    state.reporter.result(
+        {"deleted": downtime_id}, lambda: state.reporter.success(f"Deleted {downtime_id}.")
     )

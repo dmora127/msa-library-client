@@ -21,6 +21,7 @@ from msalib.errors import ApiError, TLSError, TransportError
 from msalib.output import Reporter
 
 RETRY_STATUS = frozenset({429, 502, 503, 504})
+LONGEST_WAIT = 120  # seconds; a longer Retry-After is reported, not waited out
 USER_AGENT = f"msalib/{__version__}"
 
 _JSON_START = re.compile(r"(?m)^[\[{]")
@@ -43,6 +44,12 @@ def _is_sign_in_prompt(response: httpx.Response) -> bool:
         and headers.get("content-type", "").startswith("text/plain")
         and "no-store" in headers.get("cache-control", "")
     )
+
+
+def _asks_for_a_long_wait(response: httpx.Response) -> bool:
+    """Retry-After beyond what is worth sleeping through, e.g. a declared downtime."""
+    retry_after = response.headers.get("retry-after", "")
+    return retry_after.isdigit() and int(retry_after) > LONGEST_WAIT
 
 
 def api_error_from(response: httpx.Response) -> ApiError:
@@ -88,6 +95,8 @@ def api_error_from(response: httpx.Response) -> ApiError:
     enrollment = extra.get("enrollment") if isinstance(extra, dict) else None
     if not hint and isinstance(enrollment, dict) and enrollment.get("url"):
         hint = f"{enrollment.get('message', 'Enrollment required.')} {enrollment['url']}"
+    if not hint and _asks_for_a_long_wait(response):
+        hint = f"The library asks callers to retry in {response.headers['retry-after']} s."
     return ApiError(status, code, message, extra=extra, hint=hint)
 
 
@@ -286,7 +295,9 @@ class Client:
                         ),
                     ) from exc
                 last_error = exc
-            if response is not None and response.status_code not in RETRY_STATUS:
+            if response is not None and (
+                response.status_code not in RETRY_STATUS or _asks_for_a_long_wait(response)
+            ):
                 return response
             if attempt == self.attempts:
                 break
@@ -304,7 +315,7 @@ class Client:
     def _wait_for(self, attempt: int, response: httpx.Response | None) -> float:
         if response is not None:
             retry_after = response.headers.get("retry-after", "")
-            if retry_after.isdigit() and int(retry_after) <= 120:
+            if retry_after.isdigit():
                 return float(retry_after)
         wait = random.uniform(*self.backoff)
         return wait * (2 ** (attempt - 1)) if self.exponential else wait

@@ -278,6 +278,9 @@ msalib admin classification pending-fasta -o pending.fa
 msalib admin classification jobs list --active
 msalib admin auth-cache stats
 msalib admin claims list
+msalib admin downtime list
+msalib admin downtime create '/v1/uploads/*' --message "Uploads are paused." --ends-at +2h
+msalib admin downtime end <id>
 msalib admin ingest --source "GDM" --db-version "…" --file x.a3m --sequence MKT… --osdf-uri osdf:///…
 ```
 

@@ -53,8 +53,19 @@ STATE_STYLES = {
     "running": WARNING_STYLE,
     "miss": WARNING_STYLE,
     "private": WARNING_STYLE,
+    "active": WARNING_STYLE,
+    "scheduled": "",
 }
-STATE_COLUMNS = {"status", "match", "visibility", "enabled", "accepting", "expired", "was"}
+STATE_COLUMNS = {
+    "status",
+    "state",
+    "match",
+    "visibility",
+    "enabled",
+    "accepting",
+    "expired",
+    "was",
+}
 
 # Values are shortened only where a person is reading them.
 _abbreviate = True
