@@ -29,6 +29,10 @@ class NotSupported(MsalibError):
     """The configured library's API does not offer this operation or field."""
 
 
+class DriftError(MsalibError):
+    """The library's API no longer matches what this version of msalib sends."""
+
+
 class TLSError(MsalibError):
     pass
 

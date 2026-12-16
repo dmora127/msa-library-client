@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from msalib import pelican
+from msalib import drift, pelican
 from msalib.cli import hoist_global_options
 from msalib.config import Config, Credentials
 from msalib.hashing import sequence_hash, sha256_bytes
@@ -845,18 +845,13 @@ def test_admin_setting_unknown_to_the_library_is_refused(library, run):
 # every operation the newer API describes has a command behind it
 # ---------------------------------------------------------------------------
 
+
 # Served for a web page's sign-in screen, not for API clients.
-NOT_FOR_CLIENTS = {
-    ("GET", "/v1/device/{user_code}"),
-    ("POST", "/v1/device/{user_code}/reject"),
-}
-
-
 def test_every_operation_is_reachable_from_a_command(new_spec):
     source = "\n".join(p.read_text() for p in (ROOT / "src" / "msalib").rglob("*.py"))
     used = set(re.findall(r'"(GET|POST|PUT|PATCH|DELETE)",\s*"(/[^"]*)"', source))
     paths = set(re.findall(r'"(/v\d/[^"]*|/healthz)"', source))
-    described = {(o.method, o.path) for o in new_spec.operations()} - NOT_FOR_CLIENTS
+    described = {(o.method, o.path) for o in new_spec.operations()} - drift.NOT_FOR_CLIENTS
     missing = {op for op in described if op not in used and op[1] not in paths}
     assert not missing, f"no command calls: {sorted(missing)}"
 

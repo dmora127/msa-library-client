@@ -6,6 +6,7 @@ sent, and which kinds of credential the library accepts.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import time
@@ -223,6 +224,16 @@ class Spec:
             item_schema = self._resolve(schema.get("items"))
             for item in value:
                 self._check_enum(key, item, item_schema)
+
+
+@functools.cache
+def baseline() -> Spec:
+    """The API description this version of msalib was written against.
+
+    Only ever compared with what a library serves; never used in its place.
+    """
+    path = Path(__file__).with_name("baseline.openapi.json")
+    return Spec(json.loads(path.read_text()), origin="msalib")
 
 
 # ---------------------------------------------------------------------------

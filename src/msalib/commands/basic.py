@@ -11,7 +11,8 @@ from typing import Any
 
 import typer
 
-from msalib.capabilities import Spec, drop_cache
+from msalib import drift
+from msalib.capabilities import Spec, baseline, drop_cache
 from msalib.client import Client
 from msalib.config import (
     Config,
@@ -22,7 +23,7 @@ from msalib.config import (
     normalize_url,
     resolve_library,
 )
-from msalib.errors import ConfigError, NotSupported, UsageError
+from msalib.errors import EXIT_ERROR, ConfigError, NotSupported, UsageError
 from msalib.state import State, confirm, get_state
 
 config_app = typer.Typer(
@@ -472,6 +473,61 @@ def _load_body(data: str | None) -> Any:
         raise UsageError(f"The request body is not valid JSON: {exc}") from exc
 
 
+def _check(state: State, client: Any) -> None:
+    """Report how the library differs from what this version of msalib was written for."""
+    found = drift.compare(client.fetch_spec(), baseline())
+    data = found.as_data()
+    log = state.reporter
+
+    def render() -> None:
+        if not log.for_people:
+            rows = [
+                *(["no command", r["method"], r["path"], r["summary"]] for r in data["no_command"]),
+                *(
+                    [kind.replace("_", " "), r["method"], r["path"], r["change"]]
+                    for kind in ("incompatible", "new", "not_offered")
+                    for r in data[kind]
+                ),
+            ]
+            log.table(["kind", "method", "path", "detail"], rows)
+            return
+        sections = [
+            (
+                "Routes this library offers that msalib has no command for:",
+                [(r["method"], r["path"], r["summary"]) for r in data["no_command"]],
+            ),
+            (
+                "Routes msalib uses that have changed:",
+                [(r["method"], r["path"], r["change"]) for r in data["incompatible"] + data["new"]],
+            ),
+            (
+                "Routes msalib uses that this library does not offer in full:",
+                [
+                    (r["method"], r["path"], "" if r["change"] == "route" else r["change"])
+                    for r in data["not_offered"]
+                ],
+            ),
+        ]
+        width = max([len(p) for _, rows in sections for _, p, _ in rows] or [0])
+        for title, rows in sections:
+            log.text(title)
+            for method, path, detail in rows:
+                log.text(f"  {method:<6} {path:<{width}}   {detail}".rstrip())
+            if not rows:
+                log.text("  (none)")
+
+    log.result(data, render)
+    if found.compatible:
+        log.success("Nothing this version of msalib relies on has changed incompatibly.")
+        return
+    count = len(found.incompatible)
+    log.error(
+        f"{count} change{'s' if count != 1 else ''} this version of msalib cannot work with.",
+        "Update msalib; until then those commands will stop with an explanation.",
+    )
+    raise typer.Exit(EXIT_ERROR)
+
+
 def api(
     ctx: typer.Context,
     method: str | None = typer.Argument(None, help="HTTP method, e.g. GET."),
@@ -481,19 +537,42 @@ def api(
     ),
     param: list[str] = typer.Option([], "--param", "-p", help="Query parameter as key=value."),
     list_operations: bool = typer.Option(
-        False, "--list", help="List the operations this library offers."
+        False,
+        "--list",
+        help="List the operations this library offers, and whether msalib has a command for each.",
+    ),
+    check: bool = typer.Option(
+        False,
+        "--check",
+        help="Compare this library's API with the one this version of msalib was written for.",
     ),
 ) -> None:
     """Call any operation of the library directly, with the configured credential."""
     state = get_state(ctx)
     client = state.client()
+    if check:
+        return _check(state, client)
     spec = client.spec
     if list_operations or method is None:
         operations = spec.operations()
+        known = {(o.method, o.path) for o in baseline().operations()} - drift.NOT_FOR_CLIENTS
+        rows = [
+            {
+                "method": o.method,
+                "path": o.path,
+                "command": (o.method, o.path) in known,
+                "summary": o.summary,
+            }
+            for o in operations
+        ]
         state.reporter.result(
-            [{"method": o.method, "path": o.path, "summary": o.summary} for o in operations],
+            rows,
             lambda: state.reporter.table(
-                ["method", "path", "summary"], [[o.method, o.path, o.summary] for o in operations]
+                ["method", "path", "command", "summary"],
+                [
+                    [r["method"], r["path"], "yes" if r["command"] else "-", r["summary"]]
+                    for r in rows
+                ],
             ),
         )
         return

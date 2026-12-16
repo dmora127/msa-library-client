@@ -169,6 +169,7 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
     ),
     "api": (
         "msalib api --list",
+        "msalib api --check",
         "msalib api GET /v1/stats",
         """msalib api POST /v1/query --data '{"sequence": "MKTAYIAKQR"}'""",
         "msalib api GET /v1/entries --param limit=5",

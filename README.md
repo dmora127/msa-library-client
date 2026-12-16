@@ -286,6 +286,42 @@ msalib admin ingest --source "GDM" --db-version "…" --file x.a3m --sequence MK
 
 `msalib admin --help` lists everything.
 
+## When the library changes
+
+`msalib` carries the API description it was written against and compares it
+with what the library serves now.
+
+**On the command you run.** If a route now needs something this version of
+`msalib` does not send, the command stops before sending anything and says
+what changed:
+
+```
+$ msalib upload x.a3m --sequence MKT... --db-version v1
+error: This library's POST /v1/uploads/request has changed since this version of msalib was written:
+  - now requires 'project', which msalib does not send
+Update msalib, or call the route directly with: msalib api POST /v1/uploads/request --data '{...}'
+```
+
+The same explanation is added when the library rejects a request (404, 405 or
+422) on a route that has changed. Additions that break nothing, such as a new
+optional field, are only mentioned with `--verbose`.
+
+**The whole picture.** Run this after deploying a library:
+
+```bash
+msalib api --check
+```
+
+It lists the routes the library offers that `msalib` has no command for, the
+routes `msalib` uses that have changed, and what an older library does not
+offer. It exits 1 only when a change is one `msalib` cannot work with.
+`msalib api --list` marks, per route, whether there is a command for it.
+
+**Catching the client up.** Replace `src/msalib/baseline.openapi.json` with the
+library's current `openapi.json` and run the tests: they fail until every new
+route has a command. Until then, new routes are reachable with
+`msalib api <METHOD> <PATH>`.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -311,5 +347,7 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
 
-`specs/` holds OpenAPI snapshots of two generations of the library API. They
-are test fixtures only; the client never falls back to them at run time.
+`src/msalib/baseline.openapi.json` is the API description this version was
+written against (see "When the library changes"). `specs/prod.openapi.json` is
+an older generation, kept as a test fixture. Neither is ever used in place of
+what a library serves.

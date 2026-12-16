@@ -14,13 +14,14 @@ from urllib.parse import quote
 
 import httpx
 
-from msalib import __version__
-from msalib.capabilities import Spec, read_cached, write_cache
+from msalib import __version__, drift
+from msalib.capabilities import Spec, baseline, read_cached, write_cache
 from msalib.config import Settings
-from msalib.errors import ApiError, TLSError, TransportError
+from msalib.errors import ApiError, DriftError, TLSError, TransportError
 from msalib.output import Reporter
 
 RETRY_STATUS = frozenset({429, 502, 503, 504})
+DRIFT_STATUS = frozenset({404, 405, 422})  # answers a changed route would give
 LONGEST_WAIT = 120  # seconds; a longer Retry-After is reported, not waited out
 USER_AGENT = f"msalib/{__version__}"
 
@@ -121,6 +122,7 @@ class Client:
         self.backoff = backoff
         self.exponential = exponential
         self._spec: Spec | None = None
+        self._spec_is_fresh = False  # downloaded during this run
         self._sleep = time.sleep
         self.last_response: httpx.Response | None = None
         self.http = httpx.Client(
@@ -160,6 +162,7 @@ class Client:
             ) from exc
         write_cache(self.settings.url, doc)
         self._spec = spec
+        self._spec_is_fresh = True
         return spec
 
     def _load_spec(self) -> Spec:
@@ -207,6 +210,7 @@ class Client:
         body: Any = json
         query = params
         if shape:
+            self._refuse_if_drifted(method, path, json, params)
             if json is not None:
                 body = spec.prepare_body(method, path, json, explicit)
             query = spec.filter_params(method, path, params, explicit) if params else None
@@ -215,7 +219,62 @@ class Client:
             url = url.replace("{" + key + "}", quote(str(value), safe=""))
         headers = self.auth_headers(method, path, admin=admin)
         response = self._send(method, url, query, body, headers, timeout=timeout)
-        return self._decode(response)
+        try:
+            return self._decode(response)
+        except ApiError as error:
+            if shape and error.status in DRIFT_STATUS:
+                self._explain_if_drifted(error, method, path)
+            raise
+
+    # -- drift ----------------------------------------------------------------
+    def _refuse_if_drifted(
+        self, method: str, path: str, body: dict[str, Any] | None, params: dict[str, Any] | None
+    ) -> None:
+        """Stop before sending a request the library is known to reject.
+
+        Raised when the route now requires a value that this version of
+        msalib has no way to supply. Additions that do not break the request
+        are only mentioned with --verbose.
+        """
+        changes = drift.operation_changes(self.spec, baseline(), method, path)
+        if not changes:
+            return
+        given = {
+            "body": {k for k, v in (body or {}).items() if v is not None},
+            "query": {k for k, v in (params or {}).items() if v is not None},
+        }
+        unmet = [c for c in changes if c.requires and c.requires not in given[c.where or "body"]]
+        if unmet:
+            message, hint = drift.explain(unmet, method, path, sent=False)
+            raise DriftError(message, hint=hint)
+        for change in changes:
+            if change.kind == drift.NEW:
+                self.reporter.verbose(
+                    f"note: {method.upper()} {path} in this library: {change.what} "
+                    "(not used by this version of msalib)"
+                )
+
+    def _explain_if_drifted(self, error: ApiError, method: str, path: str) -> None:
+        """After a rejection, say so if the route is not what msalib was written for."""
+        if not self._spec_is_fresh:  # the cached description may predate a change
+            try:
+                self.fetch_spec()
+            except Exception:  # noqa: BLE001 - explaining must never mask the real error
+                return
+        if not self.spec.has(method, path):
+            error.hint = (
+                f"This library no longer offers {method.upper()} {path}. "
+                "Update msalib, or see what it offers with: msalib api --list"
+            )
+            return
+        changes = [
+            c
+            for c in drift.operation_changes(self.spec, baseline(), method, path)
+            if c.kind == drift.INCOMPATIBLE
+        ]
+        if changes:
+            message, hint = drift.explain(changes, method, path)
+            error.hint = f"{message}\n{hint}"
 
     def auth_headers(self, method: str, path: str, *, admin: bool = False) -> dict[str, str]:
         """The credential to send, limited to the schemes the library declares."""

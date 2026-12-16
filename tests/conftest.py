@@ -15,11 +15,15 @@ ROOT = Path(__file__).resolve().parent.parent
 BASE = "https://library.test"
 
 # Two generations of the library's API, kept as fixtures.
-SPEC_FILES = {"old": "prod.openapi.json", "new": "dev.openapi.json"}
+# "new" is the description the client was written against, shipped in the package.
+SPEC_FILES = {
+    "old": ROOT / "specs" / "prod.openapi.json",
+    "new": ROOT / "src" / "msalib" / "baseline.openapi.json",
+}
 
 
 def load_spec_doc(generation: str) -> dict:
-    return json.loads((ROOT / "specs" / SPEC_FILES[generation]).read_text())
+    return json.loads(SPEC_FILES[generation].read_text())
 
 
 @pytest.fixture(autouse=True)
