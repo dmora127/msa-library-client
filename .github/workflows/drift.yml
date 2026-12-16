@@ -1,0 +1,51 @@
+name: Library drift
+
+# Compares what the live libraries serve with the API description this client
+# was written against. Read-only: it fetches each library's openapi.json and
+# nothing else. Fails when a change is one msalib cannot work with.
+
+on:
+  schedule:
+    - cron: "17 13 * * *" # daily, 13:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.library }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        library: [prod, dev]
+    env:
+      # Repository secrets, so the addresses stay out of this file and the logs.
+      LIBRARY_URL: ${{ matrix.library == 'prod' && secrets.MSALIB_PROD_URL || secrets.MSALIB_DEV_URL }}
+      MSALIB_NO_TLS_WARNING: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Compare the ${{ matrix.library }} library with this client
+        run: |
+          if [ -z "$LIBRARY_URL" ]; then
+            echo "::warning::No address is configured for the ${{ matrix.library }} library; skipped."
+            exit 0
+          fi
+          # The libraries use a private certificate authority, hence --insecure.
+          set +e
+          uv run msalib --url "$LIBRARY_URL" --insecure api --check --table > report.txt 2> status.txt
+          code=$?
+          set -e
+          cat report.txt status.txt
+          {
+            echo "### ${{ matrix.library }}"
+            echo '```'
+            cat report.txt status.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code

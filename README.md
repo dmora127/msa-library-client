@@ -324,12 +324,12 @@ route has a command. Until then, new routes are reachable with
 
 ## Exit codes
 
-| Code | Meaning |
-| --- | --- |
-| 0 | success |
-| 1 | the library refused the request, or something failed |
-| 2 | wrong usage, or no library configured |
-| 3 | no cached entry (`fetch`, and `query --exit-code`) |
+| Code | Meaning                                              |
+|------|------------------------------------------------------|
+| 0    | success                                              |
+| 1    | the library refused the request, or something failed |
+| 2    | wrong usage, or no library configured                |
+| 3    | no cached entry (`fetch`, and `query --exit-code`)   |
 
 ## Environment variables
 
@@ -346,6 +346,17 @@ uv sync
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
+
+Every push and pull request runs the linter, the tests on Python 3.11 to 3.13
+(Linux, plus macOS on 3.13) and a build-and-install of the package; see
+`.github/workflows/ci.yml`. None of that contacts a library.
+
+A second workflow, `.github/workflows/drift.yml`, runs `msalib api --check`
+against the live libraries once a day and on demand (Actions → Library drift →
+Run workflow, or `gh workflow run drift.yml`). It only reads each library's
+`openapi.json`, and fails when a library has changed in a way this client
+cannot work with. The addresses come from the repository secrets
+`MSALIB_PROD_URL` and `MSALIB_DEV_URL`; a library with no secret is skipped.
 
 `src/msalib/baseline.openapi.json` is the API description this version was
 written against (see "When the library changes"). `specs/prod.openapi.json` is
