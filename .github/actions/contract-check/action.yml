@@ -1,0 +1,72 @@
+name: MSA Library client contract check
+description: >
+  Compare a library's openapi.json with what the msalib client was written for,
+  and report any change the client cannot work with. Advisory by default.
+
+inputs:
+  spec:
+    description: Path to the library's openapi.json, produced by the calling workflow.
+    required: true
+  fail-on-incompatible:
+    description: >
+      "true" fails the step when a change is incompatible with the client.
+      The default only reports it.
+    required: false
+    default: "false"
+  client-version:
+    description: >
+      A released client version to install from PyPI. Empty (the default) uses
+      the client at the ref this action was called with.
+    required: false
+    default: ""
+
+outputs:
+  compatible:
+    description: '"true" when nothing the client relies on has changed incompatibly.'
+    value: ${{ steps.report.outputs.compatible }}
+  incompatible:
+    description: Number of changes the client cannot work with.
+    value: ${{ steps.report.outputs.incompatible }}
+  without-command:
+    description: Number of routes the client has no command for.
+    value: ${{ steps.report.outputs.without-command }}
+  report:
+    description: Path to the full comparison as JSON.
+    value: ${{ steps.report.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      id: python
+      with:
+        python-version: "3.12"
+        update-environment: false
+
+    - name: Install the client
+      shell: bash
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+        CLIENT_VERSION: ${{ inputs.client-version }}
+      run: |
+        "$PYTHON" -m venv "$RUNNER_TEMP/msalib-contract"
+        pip="$RUNNER_TEMP/msalib-contract/bin/pip"
+        if [ -n "$CLIENT_VERSION" ]; then
+          "$pip" install --quiet --disable-pip-version-check "msa-library-client==$CLIENT_VERSION"
+        else
+          # The client that ships with this action, at the ref it was called with.
+          "$pip" install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH/../../.."
+        fi
+        "$RUNNER_TEMP/msalib-contract/bin/msalib" --version
+
+    - name: Compare with the client
+      id: report
+      shell: bash
+      env:
+        SPEC: ${{ inputs.spec }}
+        FAIL_ON_INCOMPATIBLE: ${{ inputs.fail-on-incompatible }}
+      run: |
+        report="$RUNNER_TEMP/msalib-contract/report.json"
+        # Exit 1 here means "incompatible", which the next line reports on.
+        "$RUNNER_TEMP/msalib-contract/bin/msalib" api --check --spec "$SPEC" --json > "$report" 2> "$report.err" || true
+        "$RUNNER_TEMP/msalib-contract/bin/python" "$GITHUB_ACTION_PATH/report.py" "$report" "$report.err"

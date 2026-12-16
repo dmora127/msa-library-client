@@ -263,3 +263,53 @@ def test_job_commands_stay_best_effort_on_a_changed_route(serve, run, objects, t
 
 def test_the_baseline_is_what_the_tests_call_new():
     assert baseline().doc == load_spec_doc("new") and BASE
+
+
+# ---------------------------------------------------------------------------
+# checking a description from a file, as a library's CI does
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def nothing_configured(mock_api):
+    """No saved library and no reachable server: any request would fail the test."""
+    return mock_api
+
+
+def test_check_reads_a_description_from_a_file(nothing_configured, run, tmp_path):
+    same, changed = tmp_path / "same.json", tmp_path / "changed.json"
+    same.write_text(json.dumps(load_spec_doc("new")))
+    changed.write_text(json.dumps(changed_doc()))
+
+    code, out, err = run("api", "--check", "--spec", same, "--table")
+    assert code == 0 and "Nothing this version of msalib relies on" in err
+    assert out.count("(none)") == 3
+
+    code, out, _ = run("api", "--check", "--spec", changed, "--json")
+    data = json.loads(out)
+    assert code == 1 and data["compatible"] is False
+    assert data["incompatible"] == [
+        {"method": "POST", "path": UPLOAD, "change": "now requires 'project'"}
+    ]
+    assert len(data["no_command"]) == 2
+    assert not nothing_configured.calls
+
+
+def test_check_reads_a_description_from_stdin(nothing_configured, run, monkeypatch):
+    import io
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(additions_only_doc())))
+    code, out, _ = run("api", "--check", "--spec", "-", "--json")
+    assert code == 0 and json.loads(out)["compatible"] is True
+
+
+def test_a_file_that_cannot_be_checked_is_a_usage_mistake(nothing_configured, run, tmp_path):
+    code, _, err = run("api", "--check", "--spec", tmp_path / "absent.json")
+    assert code == 2 and "Cannot read" in err and "absent.json" in err
+    text = tmp_path / "notes.json"
+    text.write_text("not json")
+    code, _, err = run("api", "--check", "--spec", text)
+    assert code == 2 and "is not an OpenAPI description" in err
+    text.write_text('{"hello": 1}')
+    code, _, err = run("api", "--check", "--spec", text)
+    assert code == 2 and "is not an OpenAPI description" in err
+    code, _, err = run("api", "--spec", text)
+    assert code == 2 and "--spec goes with --check" in err

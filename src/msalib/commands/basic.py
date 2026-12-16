@@ -473,9 +473,25 @@ def _load_body(data: str | None) -> Any:
         raise UsageError(f"The request body is not valid JSON: {exc}") from exc
 
 
-def _check(state: State, client: Any) -> None:
-    """Report how the library differs from what this version of msalib was written for."""
-    found = drift.compare(client.fetch_spec(), baseline())
+def _spec_from_file(source: str) -> Spec:
+    """An API description read from a file (or stdin), e.g. one a library's CI produced."""
+    name = "standard input" if source == "-" else source
+    try:
+        text = sys.stdin.read() if source == "-" else Path(source).read_text()
+    except OSError as exc:
+        raise UsageError(f"Cannot read {name}: {exc.strerror or exc}") from exc
+    try:
+        return Spec(json.loads(text), origin=name)
+    except ValueError as exc:
+        raise UsageError(
+            f"{name} is not an OpenAPI description: {exc}",
+            hint="Give the library's openapi.json, as served at <library URL>/openapi.json.",
+        ) from exc
+
+
+def _check(state: State, spec: Spec) -> None:
+    """Report how an API differs from the one this version of msalib was written for."""
+    found = drift.compare(spec, baseline())
     data = found.as_data()
     log = state.reporter
 
@@ -546,12 +562,21 @@ def api(
         "--check",
         help="Compare this library's API with the one this version of msalib was written for.",
     ),
+    spec_file: str | None = typer.Option(
+        None,
+        "--spec",
+        help="With --check: compare this openapi.json file (- for stdin) instead of asking a library. Needs no library or credential.",
+    ),
 ) -> None:
     """Call any operation of the library directly, with the configured credential."""
     state = get_state(ctx)
+    if spec_file is not None:
+        if not check:
+            raise UsageError("--spec goes with --check: msalib api --check --spec openapi.json")
+        return _check(state, _spec_from_file(spec_file))
     client = state.client()
     if check:
-        return _check(state, client)
+        return _check(state, client.fetch_spec())
     spec = client.spec
     if list_operations or method is None:
         operations = spec.operations()

@@ -75,6 +75,7 @@ VALUE_NAMES = {
     "output": "file",
     "input_json": "file",
     "fasta": "file",
+    "spec_file": "file",
     "token_file": "file",
     "ca_bundle": "file",
     "claims_file": "file",
@@ -170,6 +171,7 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
     "api": (
         "msalib api --list",
         "msalib api --check",
+        "msalib api --check --spec openapi.json",
         "msalib api GET /v1/stats",
         """msalib api POST /v1/query --data '{"sequence": "MKTAYIAKQR"}'""",
         "msalib api GET /v1/entries --param limit=5",

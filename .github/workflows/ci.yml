@@ -89,3 +89,63 @@ jobs:
           found = glob.glob(f"{site}/msa-library-client/lib/python*/site-packages/msalib/baseline.openapi.json")
           sys.exit(0 if found else "baseline.openapi.json is missing from the installed package")
           PY
+
+  contract-action:
+    name: Contract check action
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout cannot fetch a repository that uses SHA-256 object names.
+      - name: Check out
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Make an API description the client cannot work with
+        run: |
+          python3 - <<'PY'
+          import json
+          doc = json.load(open("src/msalib/baseline.openapi.json"))
+          upload = doc["components"]["schemas"]["UploadRequest"]
+          upload["properties"]["project"] = {"type": "string"}
+          upload["required"].append("project")
+          json.dump(doc, open("changed.openapi.json", "w"))
+          PY
+
+      - name: An unchanged API is compatible
+        id: same
+        uses: ./.github/actions/contract-check
+        with:
+          spec: src/msalib/baseline.openapi.json
+      - name: A breaking change is reported without failing (advisory)
+        id: advisory
+        uses: ./.github/actions/contract-check
+        with:
+          spec: changed.openapi.json
+      - name: A breaking change fails when asked to
+        id: strict
+        continue-on-error: true
+        uses: ./.github/actions/contract-check
+        with:
+          spec: changed.openapi.json
+          fail-on-incompatible: "true"
+      - name: Check what the action reported
+        env:
+          SAME: ${{ steps.same.outputs.compatible }}
+          ADVISORY: ${{ steps.advisory.outputs.compatible }}/${{ steps.advisory.outputs.incompatible }}/${{ steps.advisory.outcome }}
+          STRICT: ${{ steps.strict.outcome }}
+        run: |
+          echo "same=$SAME advisory=$ADVISORY strict=$STRICT"
+          test "$SAME" = "true"
+          test "$ADVISORY" = "false/1/success"
+          test "$STRICT" = "failure"
+
+      # As another repository would call it: proves the action can be fetched.
+      - name: The action works when called by its public name
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: public
+        uses: dmora127/msa-library-client/.github/actions/contract-check@main
+        with:
+          spec: src/msalib/baseline.openapi.json
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: test "${{ steps.public.outputs.compatible }}" = "true"

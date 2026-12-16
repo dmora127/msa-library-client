@@ -29,9 +29,15 @@ Requires Python 3.11+. Downloading and uploading objects also needs the
 [`pelican`](https://docs.pelicanplatform.org/install) client on `PATH`.
 
 ```bash
-uv tool install git+ssh://git@github.com/dmora127/msa-library-client.git
-# or, from a checkout
-uv sync && uv run msalib --help
+pip install git+https://github.com/dmora127/msa-library-client      # or: pipx install git+https://...
+
+# with uv, from a clone (uv cannot fetch this repository itself: it uses
+# SHA-256 object names, which uv's git fetch does not handle yet)
+git clone https://github.com/dmora127/msa-library-client
+uv tool install ./msa-library-client
+
+# or, to work on it
+cd msa-library-client && uv sync && uv run msalib --help
 ```
 
 ### Tab completion
@@ -332,10 +338,62 @@ routes `msalib` uses that have changed, and what an older library does not
 offer. It exits 1 only when a change is one `msalib` cannot work with.
 `msalib api --list` marks, per route, whether there is a command for it.
 
+**Before deploying.** `msalib api --check --spec openapi.json` runs the same
+comparison on a file, with no library, credential or network. That is what a
+library's CI uses; see the next section.
+
 **Catching the client up.** Replace `src/msalib/baseline.openapi.json` with the
 library's current `openapi.json` and run the tests: they fail until every new
 route has a command. Until then, new routes are reachable with
 `msalib api <METHOD> <PATH>`.
+
+## Checking a library change against the client
+
+A library's own CI can ask, on each pull request, whether the change still
+matches this client. This repository provides a GitHub Action for it. The
+library's workflow writes its API description to a file and hands it over:
+
+```yaml
+- name: Describe the API
+  # with the same settings the library's tests use, so the app can be imported
+  env:
+    TOKEN_ISSUER_IMPL: stub
+  run: uv run python -c "import json; from app.main import app; print(json.dumps(app.openapi()))" > openapi.json
+
+- name: Client contract (advisory)
+  uses: dmora127/msa-library-client/.github/actions/contract-check@main
+  with:
+    spec: openapi.json
+```
+
+The step writes a summary to the run and annotates the pull request:
+
+- a **warning** for each change the client cannot work with, e.g.
+  `POST /v1/uploads/request now requires 'project'`;
+- a **notice** when there are routes the client has no command for yet, or
+  routes the client uses that the API no longer offers.
+
+It is **advisory**: the step stays green whatever it finds, and only fails if
+the comparison itself could not run (for example the file is missing).
+
+| Input | Default | |
+| --- | --- | --- |
+| `spec` | required | Path to the `openapi.json` to check |
+| `fail-on-incompatible` | `false` | `true` fails the step on a change the client cannot work with |
+| `client-version` | empty | Empty: the client at the ref the action is called with (`@main`). A version number: that release from PyPI, once the client is published there |
+
+Outputs: `compatible` (`true` / `false`), `incompatible` and `without-command`
+(counts), `report` (path to the full comparison as JSON).
+
+The client version checked is the one after the `@`. To check several
+released clients later, call the action in a matrix over `client-version`.
+
+Outside GitHub Actions the same check is two commands:
+
+```bash
+pip install git+https://github.com/dmora127/msa-library-client
+msalib api --check --spec openapi.json      # exit 1 on an incompatible change
+```
 
 ## Exit codes
 
