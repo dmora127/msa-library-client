@@ -28,6 +28,8 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/msalib"]
 
+[tool.hatch.build.hooks.custom]  # hatch_build.py: records the commit being built
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

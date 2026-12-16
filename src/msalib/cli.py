@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import enum
+import json
 import os
 import sys
 import traceback
@@ -12,7 +13,7 @@ from typing import Any
 
 import typer
 
-from msalib import __version__, helptext, state, usage
+from msalib import about, helptext, state, usage
 from msalib.commands import admin, af3, basic, claims, entries, query, upload, user
 from msalib.config import Config, GlobalOptions
 from msalib.errors import EXIT_ERROR, EXIT_USAGE, ApiError, MsalibError, UsageError
@@ -95,7 +96,7 @@ def hoist_global_options(argv: list[str]) -> list[str]:
 
 def _version(value: bool) -> None:
     if value:
-        typer.echo(f"msalib {__version__}")
+        sys.stdout.write(about.as_text(about.about()))
         raise typer.Exit()
 
 
@@ -170,7 +171,11 @@ def root(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="More detail on stderr."),
     quiet: bool = typer.Option(False, "--quiet", help="Errors only."),
     version: bool = typer.Option(
-        False, "--version", callback=_version, is_eager=True, help="Print the version and exit."
+        False,
+        "--version",
+        callback=_version,
+        is_eager=True,
+        help="Print version and environment details, and exit.",
     ),
 ) -> None:
     chosen = [
@@ -279,6 +284,14 @@ def run(argv: list[str]) -> int:
     path = usage.find_command(root, argv)[1]
     acts_alone = not path and any(flag in typed for flag in _ROOT_ACTIONS)
     wants_help = "-h" in typed or "--help" in typed
+    if not path and "--version" in typed and not wants_help:
+        facts = about.about()
+        as_json = "--json" in typed or any(
+            a == "--format=json" or (a == "--format" and typed[i + 1 : i + 2] == ["json"])
+            for i, a in enumerate(typed)
+        )
+        sys.stdout.write(json.dumps(facts, indent=2) + "\n" if as_json else about.as_text(facts))
+        return 0
     if wants_help or (usage.stops_at_a_group(root, typed) and not acts_alone):
         # Asking for help always works, however incomplete the rest of the line
         # is, and a command group named on its own is answered with its commands.

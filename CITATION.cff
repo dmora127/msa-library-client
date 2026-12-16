@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the paper below."
+title: "msa-library-client"
+type: software
+authors:
+  - family-names: Morales
+    given-names: Daniel A
+repository-code: "https://github.com/dmora127/msa-library-client"
+preferred-citation:
+  type: conference-paper
+  title: "Running AlphaFold3 on Distributed High-Throughput Computing Infrastructure: Scaling Workloads and Enabling Ultra-Large Predictions"
+  authors:
+    - family-names: Morales
+      given-names: Daniel A
+    - family-names: Lin
+      given-names: Brian
+    - family-names: Rynge
+      given-names: Mats
+    - family-names: Koch
+      given-names: Christina L
+    - family-names: Bockelman
+      given-names: Brian
+    - family-names: Livny
+      given-names: Miron
+  collection-title: "Proceedings of the Practice and Experience in Advanced Research Computing 2026: Resilient Roots + Empowered Communities"
+  year: 2026
+  doi: "10.1145/3785462.3815874"
+  url: "https://doi.org/10.1145/3785462.3815874"
+  isbn: "9798400723773"
+  publisher:
+    name: "Association for Computing Machinery"
+    city: "New York"
+    region: "NY"
+    country: "US"

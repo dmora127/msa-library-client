@@ -9,6 +9,9 @@ build/
 .DS_Store
 .idea/
 
+# written at build time (hatch_build.py)
+src/msalib/_build.py
+
 # never commit credentials or downloaded data
 *.jwt
 *.token

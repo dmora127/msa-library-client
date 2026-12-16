@@ -395,6 +395,23 @@ pip install git+https://github.com/dmora127/msa-library-client
 msalib api --check --spec openapi.json      # exit 1 on an incompatible change
 ```
 
+## Version and citing
+
+`msalib --version` prints what a problem report needs: the client version and
+the commit it was built from, the Python and `pelican` versions, the platform,
+and the versions of its dependencies. `msalib --version --json` gives the same
+as data. Nothing is looked up over the network.
+
+If you use this client or the MSA Library in your work, please cite:
+
+> Morales, D. A., Lin, B., Rynge, M., Koch, C. L., Bockelman, B., and Livny, M.
+> (2026). Running AlphaFold3 on Distributed High-Throughput Computing
+> Infrastructure: Scaling Workloads and Enabling Ultra-Large Predictions. In
+> *Practice and Experience in Advanced Research Computing 2026*. ACM.
+> <https://doi.org/10.1145/3785462.3815874>
+
+BibTeX is in [`CITATION.bib`](CITATION.bib).
+
 ## Exit codes
 
 | Code | Meaning                                              |
