@@ -275,7 +275,7 @@ def test_missing_argument_is_named_with_its_description(run):
     code, _, err = run("upload", "--db-version", "v1")
     assert code == 2 and "  msalib upload <file> [flags]" in err
     assert err.splitlines()[-1].startswith("error: Missing <file>: The .a3m alignment")
-    code, _, err = run("af3", "contribute", "--af-input-dir", "x")
+    code, _, err = run("af3", "upload", "--af-input-dir", "x")
     assert err.splitlines()[-1].startswith("error: Missing --af-output-dir: AlphaFold 3")
 
 
@@ -741,7 +741,7 @@ def test_entries_publish(library, run):
     assert body_of(route) == {"visibility": "public"}
 
 
-def test_whoami_and_contributions(library, run):
+def test_whoami_and_uploads(library, run):
     api = library("new", token="t")
     api.get("/v1/user").mock(
         return_value=httpx.Response(
@@ -767,7 +767,6 @@ def test_whoami_and_contributions(library, run):
     assert code == 0 and "me@x" in out and "https://enrol" in err
     code, out, _ = run("user", "uploads")
     assert code == 0 and "i1" in out
-    assert run("user", "contributions")[1] == out  # the API's name is still accepted
 
 
 def test_claims_lifecycle(library, run):

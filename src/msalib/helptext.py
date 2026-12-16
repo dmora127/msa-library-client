@@ -61,7 +61,6 @@ VALUE_NAMES = {
     "claim_id": "claim-id",
     "job_id": "job-id",
     "osdf_uri": "uri",
-    "preferred_sources": "sources",
     "param": "key=value",
     "data": "json",
     "sha256": "hash",

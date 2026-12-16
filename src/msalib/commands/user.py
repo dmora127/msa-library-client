@@ -41,7 +41,6 @@ def whoami(ctx: typer.Context) -> None:
 
 
 @app.command("uploads")
-@app.command("contributions", hidden=True)  # the API's name for them, still accepted
 def uploads(
     ctx: typer.Context,
     limit: int = typer.Option(50, "--limit", "-n", min=1, help="How many uploads to show."),

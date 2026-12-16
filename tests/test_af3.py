@@ -1,4 +1,4 @@
-"""The AlphaFold 3 job workflow: lookup and contribute."""
+"""The AlphaFold 3 job workflow: lookup and upload."""
 
 from __future__ import annotations
 
@@ -182,7 +182,7 @@ def test_lookup_on_a_protein_only_library(library, run, objects, tmp_path):
     assert "unpairedMsa" not in data["sequences"][3]["rna"]
 
 
-def test_lookup_respects_preferred_sources(library, run, objects, tmp_path):
+def test_lookup_respects_the_requested_sources(library, run, objects, tmp_path):
     library("old").post("/v1/query").mock(
         return_value=httpx.Response(
             200,
@@ -454,41 +454,13 @@ def test_af3_commands_share_flags_and_wording_with_the_regular_ones(run):
         assert "ontribut" not in page  # "upload" is the one word for it
 
 
-def test_earlier_af3_names_are_still_accepted(library, run, objects, tmp_path):
-    inputs, outputs = job_dirs(tmp_path)
-    api = library("new", token="t")
-    api.post("/v1/uploads/request").mock(side_effect=[grant(1), grant(2), grant(3)])
-    api.post(path__regex=r"/v1/uploads/ing-\d/complete").mock(
-        return_value=httpx.Response(202, json={"ingestion_id": "x", "status": "uploaded"})
+def test_earlier_names_are_gone(run):
+    assert run("af3", "contribute", "--af-input-dir", "x", "--af-output-dir", "y")[0] == 2
+    assert run("user", "contributions")[0] == 2
+    assert "Unknown flag" in run("af3", "lookup", "--input-json", "x", "--templates")[2]
+    assert (
+        "Unknown flag" in run("af3", "lookup", "--input-json", "x", "--preferred-sources", "A")[2]
     )
-    code, out, _ = run(
-        "af3", "contribute", "--af-input-dir", inputs, "--af-output-dir", outputs,
-        "--db-version", "v1", "--work-dir", tmp_path / "w", "--templates", "--json",
-    )  # fmt: skip
-    assert code == 0 and json.loads(out)["uploaded"] == 3
-    assert "contribute" not in run("af3", "-h")[1]
-
-    api.post("/v1/query").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "results": [
-                    {
-                        "seq_hash": HASH_A,
-                        "found": True,
-                        "hits": [hit(HASH_A, PROT_A, source="Unvetted")],
-                    }
-                ]
-            },
-        )
-    )
-    path = tmp_path / "in.json"
-    path.write_text(json.dumps(af3_input()))
-    err = run(
-        "af3", "lookup", "--input-json", path, "--work-dir", tmp_path,
-        "--preferred-sources", "OSG-Generated, GDM",
-    )[2]  # fmt: skip
-    assert "from the requested sources" in err
 
 
 def test_misses_are_reported_in_the_same_words(library, run, objects, tmp_path):

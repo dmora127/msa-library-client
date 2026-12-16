@@ -42,17 +42,13 @@ def _finish(state: State, summary: dict[str, Any], strict: bool, failed: bool) -
         raise typer.Exit(EXIT_ERROR)
 
 
-def _artifacts(artifact: list[str], templates: bool) -> list[str]:
+def _artifacts(artifact: list[str]) -> list[str]:
     """The artifact kinds asked for; alignments are always among them."""
     for kind in artifact:
         if kind not in wording.ARTIFACTS:
             raise UsageError(f"'{kind}' is not valid for --artifact. Use msa or templates.")
-    kinds = ["msa", *artifact, *(["templates"] if templates else [])]
+    kinds = ["msa", *artifact]
     return list(dict.fromkeys(kinds))
-
-
-def _split(csv: str) -> list[str]:
-    return [item.strip() for item in csv.split(",") if item.strip()]
 
 
 def _load_claims(path: Path | None) -> dict[str, str]:
@@ -78,8 +74,6 @@ def lookup(
     work_dir: Path = typer.Option(Path("."), "--work-dir", help="Where to download alignments."),
     source: list[str] = typer.Option([], "--source", "-s", help=wording.SOURCES_PREFERRED),
     artifact: list[str] = typer.Option([], "--artifact", "-a", help=wording.ARTIFACT_MANY),
-    preferred_sources: str = typer.Option("", "--preferred-sources", hidden=True),
-    templates: bool = typer.Option(False, "--templates", hidden=True),
     keep_files: bool = typer.Option(
         False, "--keep-files", help="Keep the downloaded files in the work dir."
     ),
@@ -129,11 +123,11 @@ def lookup(
         spec = client.spec
         path = library.query_path(client)
         typed = spec.supports_field("POST", path, "molecule_type")
-        artifacts = _artifacts(artifact, templates)
+        artifacts = _artifacts(artifact)
         want_templates = "templates" in artifacts and spec.supports_field(
             "POST", path, "artifact_types"
         )
-        sources = [*source, *_split(preferred_sources)]
+        sources = list(source)
         work_dir.mkdir(parents=True, exist_ok=True)
 
         msas: dict[af3json.ChainKey, str] = {}
@@ -279,7 +273,6 @@ def _claim(
 
 
 @app.command("upload")
-@app.command("contribute", hidden=True)  # earlier name, still accepted
 def upload(
     ctx: typer.Context,
     af_input_dir: Path = typer.Option(
@@ -299,7 +292,6 @@ def upload(
     ),
     visibility: str | None = typer.Option(None, "--visibility", help=wording.VISIBILITY),
     artifact: list[str] = typer.Option([], "--artifact", "-a", help=wording.ARTIFACT_UPLOADS),
-    templates: bool = typer.Option(False, "--templates", hidden=True),
     claims_file: Path | None = typer.Option(
         None,
         "--claims-file",
@@ -321,7 +313,7 @@ def upload(
     summary: dict[str, Any] = {"uploaded": 0, "already_cached": 0, "skipped": 0}
     claims_path = claims_file or work_dir / "msalib_claims.json"
     try:
-        templates = "templates" in _artifacts(artifact, templates)
+        templates = "templates" in _artifacts(artifact)
         if not af_output_dir.is_dir():
             log.info(f"No AlphaFold 3 output directory at {af_output_dir}; nothing to upload.")
             return _finish(state, summary, strict, False)
