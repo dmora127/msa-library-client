@@ -1,5 +1,20 @@
 # msa-library-client
 
+<p>
+  <a href="https://github.com/dmora127/msa-library-client/actions/workflows/ci.yml"><img src="https://github.com/dmora127/msa-library-client/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/dmora127/msa-library-client/blob/main/pyproject.toml"><img src="https://raw.githubusercontent.com/dmora127/msa-library-client/status/badge-version.svg" alt="msalib version"></a>
+  <a href="https://github.com/dmora127/msa-library-client/actions/workflows/ci.yml"><img src="https://raw.githubusercontent.com/dmora127/msa-library-client/status/badge-python.svg" alt="Python versions tested"></a>
+  <a href="https://github.com/dmora127/msa-library-client/blob/status/status.md"><img src="https://raw.githubusercontent.com/dmora127/msa-library-client/status/badge-prod.svg" alt="Compatibility with the prod library"></a>
+  <a href="https://github.com/dmora127/msa-library-client/blob/status/status.md"><img src="https://raw.githubusercontent.com/dmora127/msa-library-client/status/badge-dev.svg" alt="Compatibility with the dev library"></a>
+</p>
+
+<a href="https://github.com/dmora127/msa-library-client/blob/status/status.md">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dmora127/msa-library-client/status/table-dark.svg">
+    <img src="https://raw.githubusercontent.com/dmora127/msa-library-client/status/table-light.svg" alt="Whether this client matches each library, and how many of its routes have a command. Select for the details.">
+  </picture>
+</a>
+
 `msalib` is a command-line client for the MSA Library: a service that caches
 AlphaFold 3 alignments (and templates) on OSDF so jobs can reuse them instead of
 recomputing them.
@@ -352,11 +367,18 @@ Every push and pull request runs the linter, the tests on Python 3.11 to 3.13
 `.github/workflows/ci.yml`. None of that contacts a library.
 
 A second workflow, `.github/workflows/drift.yml`, runs `msalib api --check`
-against the live libraries once a day and on demand (Actions → Library drift →
-Run workflow, or `gh workflow run drift.yml`). It only reads each library's
-`openapi.json`, and fails when a library has changed in a way this client
-cannot work with. The addresses come from the repository secrets
-`MSALIB_PROD_URL` and `MSALIB_DEV_URL`; a library with no secret is skipped.
+against the live libraries on every push to `main`, once a day, and on demand
+(Actions → Library drift → Run workflow, or `gh workflow run drift.yml`). It
+only reads each library's `openapi.json`, and fails when a library cannot be
+reached or has changed in a way this client cannot work with. The addresses
+come from the repository secrets `MSALIB_PROD_URL` and `MSALIB_DEV_URL`; a
+library with no secret is shown as not configured.
+
+The badges and table at the top of this page come from that workflow:
+`.github/scripts/status.py` renders them and the workflow replaces the
+`status` branch with the result. That branch holds only generated files;
+nothing automated writes to `main`. GitHub caches the images for a few
+minutes, so a change takes about that long to show.
 
 `src/msalib/baseline.openapi.json` is the API description this version was
 written against (see "When the library changes"). `specs/prod.openapi.json` is
