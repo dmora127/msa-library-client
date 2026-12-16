@@ -25,7 +25,13 @@ jobs:
       LIBRARY_URL: ${{ matrix.library == 'prod' && secrets.MSALIB_PROD_URL || secrets.MSALIB_DEV_URL }}
       MSALIB_NO_TLS_WARNING: "1"
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch a repository that uses SHA-256 object names.
+      - name: Check out
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet --detach FETCH_HEAD
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
