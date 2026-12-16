@@ -1,8 +1,9 @@
 """Help pages.
 
 Every page has the same sections in the same order: what the command does,
-Usage, the commands or arguments it takes, Flags, Inherited flags, Examples
-and Learn more.
+Usage, the commands or arguments it takes, Flags, Global flags, Examples and
+Learn more. A command's page describes only its own flags; the flags every
+command shares are described once, on the tool's own page, in small groups.
 
 Placeholders follow the usual conventions: ``<required>``, ``[optional]``,
 ``{one|of|these}``, ``repeatable...``, with dashes between words.
@@ -11,11 +12,11 @@ Placeholders follow the usual conventions: ``<required>``, ``[optional]``,
 from __future__ import annotations
 
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any, TextIO
 
 from rich.console import Console
-from rich.table import Table
 from rich.text import Text
 
 HEADING_STYLE = "bold"
@@ -32,6 +33,17 @@ ROOT_GROUPS = (
 ROOT_ONLY = ("version", "install_completion", "show_completion")
 FORMAT_SHORTHANDS = ("table", "pretty", "csv", "tsv", "json")
 FORMAT_FLAGS = ("output_format", *FORMAT_SHORTHANDS)
+# How the shared flags are grouped on the tool's own page. A flag not named
+# here lands in the last group.
+GLOBAL_GROUPS = (
+    ("Library flags", ("library", "url", "ca_bundle", "insecure", "refresh_spec")),
+    ("Credential flags", ("api_key", "token", "token_file", "device_login")),
+    ("Output flags", ("output_format", "verbose", "quiet")),
+    ("Other flags", ("install_completion", "show_completion")),
+)
+# A flag whose name and value run longer than this gets its description on the
+# next line, so one long flag does not squeeze every other description.
+WIDEST_LABEL = 30
 # Commands that set the client up or run a workflow rather than return
 # something from the library. Every other command prints a result, so the
 # output format is listed among its own flags.
@@ -291,13 +303,30 @@ def _own_and_inherited(command: Any, root: Any) -> tuple[list[Any], list[Any], l
     return arguments, flags, inherited
 
 
-def _two_columns(rows: list[tuple[Text | str, str]]) -> Table:
-    table = Table(show_header=False, box=None, pad_edge=False, padding=(0, 3, 0, 0))
-    table.add_column(no_wrap=True)
-    table.add_column(overflow="fold")
+def _print_rows(
+    console: Console, rows: list[tuple[Text | str, str]], width: int | None = None
+) -> None:
+    """Print `label  description` lines, wrapped, with descriptions aligned."""
+    rows = [(left if isinstance(left, Text) else Text(left), right) for left, right in rows]
+    if width is None:
+        width = _label_width(rows)
+    indent = width + 3
+    room = max(console.width - indent, 30)
     for left, right in rows:
-        table.add_row(left, Text(right))
-    return table
+        lines = textwrap.wrap(right, room) or [""]
+        if len(left.plain) > width:
+            console.print(left)
+        else:
+            first = left.copy()
+            first.append(" " * (indent - len(left.plain)) + lines.pop(0))
+            console.print(Text.assemble(first.rstrip() if not first.plain.strip() else first))
+        for line in lines:
+            console.print(Text(" " * indent + line))
+
+
+def _label_width(rows: list[tuple[Text | str, str]]) -> int:
+    lengths = [len(left.plain if isinstance(left, Text) else left) for left, _ in rows]
+    return max([n for n in lengths if n <= WIDEST_LABEL] or [WIDEST_LABEL])
 
 
 def _flag_rows(params: list[Any]) -> list[tuple[Text, str]]:
@@ -315,11 +344,51 @@ def _flag_rows(params: list[Any]) -> list[tuple[Text, str]]:
 
 
 def _format_rows(root: Any) -> list[tuple[Text, str]]:
-    """The output-format flag and, on one line, its shorthands."""
+    """The output-format flag, with its shorthands in the same entry."""
     rows = _flag_rows([p for p in root.params if p.name == "output_format"])
-    shorthand = "/".join("--" + name for name in FORMAT_SHORTHANDS)
-    rows.append((Text("      " + shorthand), "Shorthand for --format <name>."))
-    return rows
+    shorthands = ", ".join("--" + name for name in FORMAT_SHORTHANDS)
+    return [(left, f"{text} Shorthands: {shorthands}.") for left, text in rows]
+
+
+def _global_rows(root: Any) -> list[tuple[str, list[tuple[Text, str]]]]:
+    """The tool's shared flags, grouped for its own help page."""
+    params = {
+        p.name: p
+        for p in root.params
+        if not getattr(p, "hidden", False) and not is_argument(p) and p.name != "version"
+    }
+    for name in FORMAT_SHORTHANDS:
+        params.pop(name, None)
+    grouped = []
+    placed: set[str] = set()
+    for index, (title, names) in enumerate(GLOBAL_GROUPS):
+        chosen = [n for n in names if n in params]
+        if index == len(GLOBAL_GROUPS) - 1:
+            chosen += [n for n in params if n not in placed and n not in chosen]
+        placed.update(chosen)
+        rows: list[tuple[Text, str]] = []
+        for name in chosen:
+            rows += _format_rows(root) if name == "output_format" else _flag_rows([params[name]])
+        grouped.append((title, rows))
+    grouped[-1][1].extend(
+        [
+            (Text("  -h, --help"), "Show help for the tool or, after a command, for that command."),
+            (Text("      --version"), "Print version and environment details."),
+        ]
+    )
+    return grouped
+
+
+def _global_names(inherited: list[Any]) -> str:
+    """The shared flags by name only, for a command's page."""
+    names = []
+    for param in inherited:
+        if param.name in FORMAT_SHORTHANDS:
+            continue
+        longs = [o for o in getattr(param, "opts", []) if o.startswith("--")]
+        if longs:
+            names.append(longs[0])
+    return ", ".join(names)
 
 
 def _first_line(command: Any) -> str:
@@ -383,31 +452,31 @@ def render(
             if not names:
                 continue
             heading(title)
-            console.print(_two_columns([(Text("  " + n), _first_line(children[n])) for n in names]))
+            _print_rows(console, [(Text("  " + n), _first_line(children[n])) for n in names])
 
     if arguments:
         heading("Arguments")
-        console.print(
-            _two_columns(
-                [
-                    (
-                        Text("  " + placeholder(a)),
-                        (getattr(a, "help", None) or "").strip(),
-                    )
-                    for a in arguments
-                ]
-            )
+        _print_rows(
+            console,
+            [
+                (Text("  " + placeholder(a)), (getattr(a, "help", None) or "").strip())
+                for a in arguments
+            ],
         )
 
-    visible = [p for p in flags if p.name != "version"] if command is root else flags
-    heading("Flags")
-    rows = _flag_rows(visible)
-    if own_format:
-        rows += _format_rows(root)
-    rows.append((Text("  -h, --help"), "Show help for this command."))
     if command is root:
-        rows.append((Text("      --version"), "Print the version."))
-    console.print(_two_columns(rows))
+        groups = _global_rows(root)
+        width = _label_width([row for _, rows in groups for row in rows])
+        for title, rows in groups:
+            heading(title)
+            _print_rows(console, rows, width)
+    else:
+        heading("Flags")
+        rows = _flag_rows(flags)
+        if own_format:
+            rows += _format_rows(root)
+        rows.append((Text("  -h, --help"), "Show help for this command."))
+        _print_rows(console, rows)
 
     if brief:
         heading("Learn more")
@@ -415,12 +484,13 @@ def render(
         return
 
     if inherited:
-        heading("Inherited flags")
-        rows = _flag_rows([p for p in inherited if p.name not in FORMAT_FLAGS])
-        if not own_format:
-            at = next((i for i, p in enumerate(inherited) if p.name in FORMAT_FLAGS), len(rows))
-            rows[at:at] = _format_rows(root)
-        console.print(_two_columns(rows))
+        heading("Global flags")
+        names = textwrap.wrap(_global_names(inherited), max(console.width - 4, 40))
+        for line in names:
+            console.print(Text("  " + line))
+        console.print(
+            Text(f"  These work with every command. Use `{prog} --help` to read about them.")
+        )
 
     examples = EXAMPLES.get(" ".join(path))
     if examples:

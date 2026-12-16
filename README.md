@@ -181,7 +181,9 @@ the first space) rather than by hash.
 ### Help and mistakes
 
 `msalib <command> --help` has the same sections for every command: usage,
-arguments, flags, inherited flags, examples. Placeholders read `<required>`,
+arguments, its own flags, examples. The flags every command shares (which
+library, credentials, output format) are only named there; `msalib --help`
+describes them once, in small groups. Placeholders read `<required>`,
 `[optional]`, `{one|of|these}` and `repeatable...`.
 
 A command that is incomplete or mistyped is answered with its usage and flags

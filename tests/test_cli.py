@@ -165,18 +165,43 @@ def test_help_page_has_the_standard_sections(run):
     assert code == 0
     assert out.splitlines()[0] == "Look up cached alignments for one or more sequences."
     assert sections(out) == [
-        "Usage", "Arguments", "Flags", "Inherited flags", "Examples", "Learn more",
+        "Usage", "Arguments", "Flags", "Global flags", "Examples", "Learn more",
     ]  # fmt: skip
     assert "  msalib query [sequence] [flags]" in out
     assert "  $ msalib query --fasta proteins.fa --pretty" in out
 
 
-def test_flags_are_the_commands_own_and_inherited_ones_are_separate(run):
+def test_a_command_describes_its_own_flags_and_only_names_the_shared_ones(run):
     out = run("query", "-h")[1]
-    own, inherited = out.split("Inherited flags")
+    own, shared = out.split("Global flags")
+    shared = shared.split("\nExamples")[0]
     assert "--fasta <file>" in own and "--similar" in own and "-h, --help" in own
     assert "--library" not in own and "--db-version" not in out
-    assert "--library <name>" in inherited and "--install-completion" not in inherited
+    # named, not described: three lines, however many there are
+    assert "--library, --url, --api-key" in shared and "--install-completion" not in shared
+    assert "Use `msalib --help` to read about them." in shared
+    assert len(shared.strip().splitlines()) == 3 and "Saved library to use" not in out
+
+
+def test_the_tool_describes_the_shared_flags_once_in_small_groups(run):
+    out = run("--help")[1]
+    assert [s for s in sections(out) if s.endswith("flags")] == [
+        "Library flags", "Credential flags", "Output flags", "Other flags",
+    ]  # fmt: skip
+    assert "\nFlags\n" not in out
+    library, credentials, output, other = (
+        part.split("\n\n")[0] for part in out.split(" flags\n")[1:]
+    )
+    assert "--library <name>" in library and "--insecure" in library
+    assert "--token-file <file>" in credentials and "--api-key <key>" in credentials
+    assert "--format {table|pretty|csv|tsv|json}" in output and "--quiet" in output
+    assert "Shorthands: --table, --pretty, --csv, --tsv, --json." in output
+    assert "--version" in other and "--install-completion" in other and "-h, --help" in other
+    # one entry for the output format, not one per shorthand
+    assert len(output.splitlines()) == 5
+    # a long flag does not push every description to the right
+    assert "      --library <name>       Saved library to use" in out
+    assert not any(line.endswith(" ") for line in out.splitlines())
 
 
 def test_format_is_a_flag_of_every_command_that_returns_a_result(run):
@@ -185,15 +210,15 @@ def test_format_is_a_flag_of_every_command_that_returns_a_result(run):
         ["upload-status"], ["claims", "create"], ["admin", "sources", "list"],
     )  # fmt: skip
     for command in returning:
-        own, rest = run(*command, "-h")[1].split("Inherited flags")
-        inherited = rest.split("\nExamples")[0].split("\nLearn more")[0]
+        own, rest = run(*command, "-h")[1].split("Global flags")
+        shared = rest.split("\nExamples")[0].split("\nLearn more")[0]
         assert "--format {table|pretty|csv|tsv|json}" in own, command
-        assert "--table/--pretty/--csv/--tsv/--json" in own
-        assert "--format" not in inherited and "--pretty" not in inherited
-    # commands that set things up keep it with the other inherited flags
+        assert "Shorthands: --table, --pretty, --csv, --tsv, --json." in " ".join(own.split())
+        assert "--format" not in shared and "--pretty" not in shared
+    # commands that set things up only name it, with the other shared flags
     for command in (["configure"], ["config", "show"], ["login"], ["af3", "lookup"]):
-        own, inherited = run(*command, "-h")[1].split("Inherited flags")
-        assert "--format" not in own and "--format {table|pretty|csv|tsv|json}" in inherited
+        own, shared = run(*command, "-h")[1].split("Global flags")
+        assert "--format" not in own and "--format," in shared
     # and it is in the short page shown for a mistake
     err = run("entries", "list", "--bogus")[2]
     assert "--format {table|pretty|csv|tsv|json}" in err
@@ -217,7 +242,8 @@ def test_first_page_groups_the_commands(run):
     code, out, _ = run()
     assert code == 0
     assert sections(out) == [
-        "Usage", "Core commands", "Setup commands", "Additional commands", "Flags",
+        "Usage", "Core commands", "Setup commands", "Additional commands",
+        "Library flags", "Credential flags", "Output flags", "Other flags",
         "Examples", "Learn more",
     ]  # fmt: skip
     core = out.split("Core commands")[1].split("Setup commands")[0]
@@ -267,7 +293,7 @@ def test_incomplete_command_shows_its_own_help_then_the_problem(library, run):
     assert "  msalib query [sequence] [flags]" in err and "--fasta <file>" in err
     assert err.splitlines()[-1] == "error: Give a sequence, a FASTA file, or at least one hash."
     # brief: enough to correct the line, with a pointer to the rest
-    assert "Inherited flags" not in err and "Examples" not in err
+    assert "Global flags" not in err and "Examples" not in err
     assert "  Use `msalib query --help` for the full help." in err
 
 
