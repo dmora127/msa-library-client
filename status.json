@@ -1,0 +1,53 @@
+{
+  "version": "0.1.0",
+  "pythons": [
+    "3.11",
+    "3.12",
+    "3.13"
+  ],
+  "checked": "2026-12-26T13:21:44+00:00",
+  "libraries": [
+    {
+      "name": "prod",
+      "routes": 27,
+      "routes_with_command": 27,
+      "routes_without_command": [],
+      "incompatible": [],
+      "routes_not_offered": [
+        "DELETE /v1/admin/in-flight/claims/{claim_id}",
+        "DELETE /v1/admin/routes/downtime/{downtime_id}",
+        "DELETE /v1/in-flight/claims/{claim_id}",
+        "GET /v1/admin/auth/cache",
+        "GET /v1/admin/in-flight/claims",
+        "GET /v1/admin/routes/downtime",
+        "GET /v1/entries",
+        "GET /v1/uploads/{ingestion_id}",
+        "GET /v1/user",
+        "GET /v1/user/contributions",
+        "PATCH /v1/admin/routes/downtime/{downtime_id}",
+        "PATCH /v1/entries/{entry_id}",
+        "POST /v1/admin/auth/cache/evict",
+        "POST /v1/admin/auth/cache/flush",
+        "POST /v1/admin/maintenance/prune-in-flight",
+        "POST /v1/admin/routes/downtime",
+        "POST /v1/entries/{entry_id}/read-token",
+        "POST /v1/in-flight/claims",
+        "POST /v1/in-flight/claims/{claim_id}/heartbeat"
+      ],
+      "new": [],
+      "level": "ok",
+      "state": "compatible"
+    },
+    {
+      "name": "dev",
+      "routes": 46,
+      "routes_with_command": 46,
+      "routes_without_command": [],
+      "incompatible": [],
+      "routes_not_offered": [],
+      "new": [],
+      "level": "ok",
+      "state": "compatible"
+    }
+  ]
+}
