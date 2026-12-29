@@ -18,13 +18,15 @@ import typer
 
 from msalib import af3json, library
 from msalib.client import Client
-from msalib.commands import wording
+from msalib.commands import compile_cache, wording
 from msalib.errors import EXIT_ERROR, UsageError
 from msalib.hashing import sha256_bytes
 from msalib.output import short_hash
 from msalib.state import State, get_state
 
 app = typer.Typer(help="Use the library inside AlphaFold 3 jobs.", no_args_is_help=True)
+
+app.add_typer(compile_cache.app, name="compile-cache")
 
 JOB_BACKOFF = (15.0, 60.0)  # seconds between retries; jobs can afford to wait
 

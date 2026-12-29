@@ -265,6 +265,58 @@ msalib af3 upload --af-input-dir af_input --af-output-dir af_output \
 Both retry transient failures with a 15–60 s pause (`--max-attempts`,
 `--upload-retries`) and never wait on an interactive sign-in.
 
+### Compiled model code (compilation cache)
+
+Every AlphaFold 3 inference job recompiles the model with JAX, about a minute
+on a GPU. A library that keeps compiled entries lets a job on the same
+software and GPU model load one instead. Three steps around the model run:
+
+```bash
+# Before the model runs: fetch matching entries, get the settings to use them.
+eval "$(msalib af3 compile-cache prepare --cache-dir "$PWD/jax_cache" \
+          --af3-options "$EXTRA_FLAGS")"
+python run_alphafold.py ... $AF3_COMPILE_CACHE_FLAGS 2> >(tee af3.log >&2)
+
+# Afterwards: tell the library what happened.
+msalib af3 compile-cache report --cache-dir "$PWD/jax_cache" --log af3.log
+```
+
+The AlphaFold 3 container has no `msalib`, and the job must be described from
+inside it (installed package versions, a hash of the model's source, and the
+GPU as JAX sees it). So the work is in two files that need only Python's
+standard library, `src/msalib/compile_cache.py` and `compile_probe.py`. Ship
+both with the job and run them with the container's Python:
+
+```bash
+eval "$(MSALIB_URL=https://library.example.org python compile_cache.py prepare \
+          --cache-dir "$PWD/jax_cache")"
+```
+
+- `prepare` asks which entries exist for this container, GPU model, XLA flags
+  and model options (`--num_recycles`, `--num_diffusion_samples`,
+  `--flash_attention_implementation`, read from `--af3-options`), and fetches
+  them with `pelican` when it is there, else over HTTPS. Without `--bucket` it
+  takes every available token bucket, about 2.5 MB each. It prints `export`
+  lines, or nothing at all when the cache cannot be used; the job then runs
+  exactly as before. It spends at most `--budget-seconds` (45) on the network.
+- An entry is executable code. A fetched file is kept only if its size and
+  SHA-256 are what the library gave, and JAX loads it only if its name carries
+  the key JAX computed for this job. `--trusted-key ID=BASE64` (or
+  `MSALIB_COMPILE_TRUSTED_KEYS`) pins a builder's public key: entries without
+  a valid Ed25519 signature by a pinned key are then not used. Without a
+  pinned key you are trusting the library's answer.
+- `report` needs a credential (`MSALIB_API_KEY` or a token). It says whether an
+  entry was offered, fetched and loaded, or which key the job computed when it
+  had to compile. Reports are how entries that are wanted get built; a job
+  can never start a build itself.
+- `describe` prints the `environment` token and `node_class` of a container:
+  what an admin needs to allowlist an image.
+- Like the other `af3` commands these never fail a job: problems are a line on
+  standard error and exit status 0 (`--strict` for a non-zero status).
+
+These three commands talk to the library with Python's own HTTP client, not
+msalib's: `--ca-bundle` and `--insecure` do not apply to them.
+
 ### Replacing the shell helpers
 
 `scripts/cache_lookup.sh` and `scripts/cache_upload.sh` are the earlier
